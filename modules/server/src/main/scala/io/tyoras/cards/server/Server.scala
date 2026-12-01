@@ -2,12 +2,12 @@ package io.tyoras.cards.server
 
 import cats.effect.{Async, Resource}
 import cats.syntax.all.*
-import io.tyoras.cards.server.endpoints.{Endpoint, ErrorHandling}
+import io.tyoras.cards.server.endpoints.{Endpoint, ErrorHandling as CustomErrorHandling}
 import org.http4s.HttpApp
 import org.http4s.ember.server.EmberServerBuilder
 import org.http4s.implicits.*
 import org.http4s.server.Router
-import org.http4s.server.middleware.{CORS, Logger}
+import org.http4s.server.middleware.{CORS, ErrorHandling, Logger}
 import com.comcast.ip4s.*
 import dev.profunktor.auth.JwtAuthMiddleware
 import dev.profunktor.auth.jwt.JwtAuth
@@ -32,7 +32,6 @@ object Server:
         .withHostOption(Host.fromString(config.host))
         .withPort(Port.fromInt(config.port).getOrElse(Port.Wildcard))
         .withHttpWebSocketApp(httpWSApp)
-        .withErrorHandler(ErrorHandling.defaultErrorHandler)
         .build
         .void
         .evalTap(_ => healthMonitor.serverLivenessProbe.up)
@@ -60,10 +59,10 @@ object Server:
         "api"  -> httpRoutes,
         "auth" -> authRoutes,
         "ws"   -> wsRoutes
-      ).orNotFound.pipe(Logger.httpApp(logHeaders = true, logBody = true))
+      ).orNotFound.pipe(ErrorHandling.Custom.recoverWith(_)(CustomErrorHandling.defaultErrorHandler)).pipe(Logger.httpApp(logHeaders = true, logBody = true))
 
   object AdminHttpApp:
     def of[F[_] : Async](healthEndpoint: Endpoint[F]): HttpApp[F] =
       Router(
         "admin" -> healthEndpoint.routes
-      ).orNotFound
+      ).orNotFound.pipe(ErrorHandling.Custom.recoverWith(_)(CustomErrorHandling.defaultErrorHandler))

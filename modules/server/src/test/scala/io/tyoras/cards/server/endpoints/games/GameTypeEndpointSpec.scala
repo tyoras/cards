@@ -4,7 +4,7 @@ import cats.effect.{IO, Resource}
 import io.tyoras.cards.domain.game.{Game, GameService}
 import io.tyoras.cards.domain.user.UserService
 import io.tyoras.cards.domain.user.model.User
-import io.tyoras.cards.server.endpoints.utils.{InMemoryUserService, TestAuthService, TestData, TestRoutes}
+import io.tyoras.cards.server.endpoints.utils.{InMemoryUserService, TestAuthService, TestData, TestHttpApp}
 import io.tyoras.cards.server.endpoints.{Endpoint, EndpointSpec}
 import io.tyoras.cards.server.protocol.chat.ChatProtocol
 import io.tyoras.cards.server.protocol.fixtures.*
@@ -35,8 +35,7 @@ trait GameTypeEndpointSpec extends EndpointSpec:
   /** Register an active game between the given players, returning its ID */
   protected def registerGame(env: Env, p1: User.ID, p2: User.ID): IO[Game.ID]
 
-  protected case class Env(endpoint: Endpoint[IO], protocol: GameProtocol[IO], games: InMemoryGameService):
-    val routes: HttpRoutes[IO] = TestRoutes.of(endpoint, creator)
+  protected case class Env(routes: HttpRoutes[IO], protocol: GameProtocol[IO], games: InMemoryGameService)
 
   private lazy val env: Resource[IO, Env] =
     for
@@ -46,7 +45,8 @@ trait GameTypeEndpointSpec extends EndpointSpec:
       protocol <- GameProtocol.make[IO](new TestAuthService, games, stats)
       users    <- Resource.eval(InMemoryUserService.make(creator, other, third))
       endpoint <- makeEndpoint(games, users, protocol, chat)
-    yield Env(endpoint, protocol, games)
+      routes   <- Resource.eval(TestHttpApp.of(endpoint, creator))
+    yield Env(routes, protocol, games)
 
   /** Run a test against a fresh environment, released afterward */
   protected def withEnv[A](test: Env => A): A =

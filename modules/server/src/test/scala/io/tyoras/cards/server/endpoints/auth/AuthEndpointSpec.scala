@@ -7,17 +7,18 @@ import io.tyoras.cards.server.endpoints.EndpointSpec
 import io.tyoras.cards.shared.endpoint.auth.Payloads
 import io.tyoras.cards.shared.endpoint.auth.Payloads.Request.Login.given
 import org.http4s.HttpRoutes
-import org.http4s.server.Router
 import cats.effect.IO
 import io.tyoras.cards.domain.user.model.User
 import pl.iterators.baklava.EmptyBody
 import cats.syntax.all.*
-import io.tyoras.cards.server.endpoints.utils.{TestAuthService, TestData}
+import io.tyoras.cards.server.endpoints.utils.{TestAuthService, TestData, TestHttpApp}
 import org.http4s.circe.*
+import io.tyoras.cards.shared.endpoint.ErrorPayloads.Response.ApiMessage
 
 class AuthEndpointSpec extends EndpointSpec:
 
-  override def testedRoutes: HttpRoutes[IO] = Router("auth" -> AuthEndpoint.of[IO](new TestAuthService).unsafeRunSync().routes)
+  override lazy val testedRoutes: HttpRoutes[IO] =
+    AuthEndpoint.of[IO](new TestAuthService).flatMap(TestHttpApp.of(_, TestData.existingUser)).unsafeRunSync()
 
   path(path = "/auth/login")(
     supports(
@@ -40,6 +41,14 @@ class AuthEndpointSpec extends EndpointSpec:
           val response = ctx.performRequest(testedRoutes)
 
           response.status.code shouldBe 403
+        },
+      onRequest(body = Payloads.Request.Login(username = None, password = "password".some))
+        .respondsWith[ApiMessage](UnprocessableContent, description = "Return 422 when the payload is invalid")
+        .assert { ctx =>
+          val response = ctx.performRequest(testedRoutes)
+
+          response.status.code shouldBe 422
+          response.body.errors.map(_.field) should contain("username")
         }
     )
   )

@@ -5,7 +5,7 @@ import cats.syntax.all.*
 import io.tyoras.cards.domain.game.ers.model.ERsGameState
 import io.tyoras.cards.domain.game.war.model.WarGameState
 import io.tyoras.cards.server.endpoints.EndpointSpec
-import io.tyoras.cards.server.endpoints.utils.{TestData, TestRoutes}
+import io.tyoras.cards.server.endpoints.utils.{TestData, TestHttpApp}
 import io.tyoras.cards.server.protocol.fixtures.*
 import io.tyoras.cards.shared.endpoint.ErrorPayloads.Response.ApiMessage
 import io.tyoras.cards.shared.endpoint.games.Payloads
@@ -39,7 +39,8 @@ class GameEndpointSpec extends EndpointSpec:
     for
       games    <- InMemoryGameService.make(ongoingGame, finishedGame, othersGame)
       endpoint <- GameEndpoint.of[IO](games)
-    yield Env(TestRoutes.of(endpoint, creator), games)
+      routes   <- TestHttpApp.of(endpoint, creator)
+    yield Env(routes, games)
 
   /** Run a test against a fresh environment */
   private def withEnv[A](test: Env => A): A = test(makeEnv.unsafeRunSync())
@@ -89,6 +90,20 @@ class GameEndpointSpec extends EndpointSpec:
             response.status.code shouldBe Status.Ok.code
             response.body.map(_.id) shouldBe List(othersGame.id)
           }
+        },
+      onRequest(security = invalidToken, queryParameters = (Option.empty[UUID], Option.empty[Boolean]))
+        .respondsWith[AuthFailure](Status.Forbidden, description = "Return 403 when the auth token is invalid")
+        .assert { ctx =>
+          withEnv { e =>
+            ctx.performRequest(e.routes).status.code shouldBe Status.Forbidden.code
+          }
+        },
+      onRequest(security = expiredToken, queryParameters = (Option.empty[UUID], Option.empty[Boolean]))
+        .respondsWith[AuthFailure](Status.Forbidden, description = "Return 403 when the auth token is expired")
+        .assert { ctx =>
+          withEnv { e =>
+            ctx.performRequest(e.routes).status.code shouldBe Status.Forbidden.code
+          }
         }
     )
   )
@@ -118,6 +133,20 @@ class GameEndpointSpec extends EndpointSpec:
 
             response.status.code shouldBe Status.NotFound.code
             response.body.code shouldBe "not_found"
+          }
+        },
+      onRequest(security = invalidToken, pathParameters = ongoingGame.id.unwrap)
+        .respondsWith[AuthFailure](Status.Forbidden, description = "Return 403 when the auth token is invalid")
+        .assert { ctx =>
+          withEnv { e =>
+            ctx.performRequest(e.routes).status.code shouldBe Status.Forbidden.code
+          }
+        },
+      onRequest(security = expiredToken, pathParameters = ongoingGame.id.unwrap)
+        .respondsWith[AuthFailure](Status.Forbidden, description = "Return 403 when the auth token is expired")
+        .assert { ctx =>
+          withEnv { e =>
+            ctx.performRequest(e.routes).status.code shouldBe Status.Forbidden.code
           }
         }
     ),
@@ -151,6 +180,22 @@ class GameEndpointSpec extends EndpointSpec:
 
             response.status.code shouldBe Status.NotFound.code
             response.body.code shouldBe "not_found"
+          }
+        },
+      onRequest(security = invalidToken, pathParameters = ongoingGame.id.unwrap)
+        .respondsWith[AuthFailure](Status.Forbidden, description = "Return 403 when the auth token is invalid")
+        .assert { ctx =>
+          withEnv { e =>
+            ctx.performRequest(e.routes).status.code shouldBe Status.Forbidden.code
+            isStored(e, ongoingGame.id.unwrap) shouldBe true
+          }
+        },
+      onRequest(security = expiredToken, pathParameters = ongoingGame.id.unwrap)
+        .respondsWith[AuthFailure](Status.Forbidden, description = "Return 403 when the auth token is expired")
+        .assert { ctx =>
+          withEnv { e =>
+            ctx.performRequest(e.routes).status.code shouldBe Status.Forbidden.code
+            isStored(e, ongoingGame.id.unwrap) shouldBe true
           }
         }
     )

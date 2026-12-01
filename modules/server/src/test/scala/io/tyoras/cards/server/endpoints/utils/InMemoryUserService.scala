@@ -4,18 +4,22 @@ import cats.effect.{IO, Ref}
 import fs2.Stream
 import io.tyoras.cards.domain.user.UserService
 import io.tyoras.cards.domain.user.model.User
+import io.tyoras.cards.persistence.PersistenceError
 
 import java.time.ZonedDateTime
 import java.util.UUID
 
-/** User service storing the users in memory */
+/** User service storing the users in memory, the user names being unique like in the database */
 final class InMemoryUserService(val store: Ref[IO, Map[User.ID, User.Existing]]) extends UserService[IO]:
   private val sorted: Map[User.ID, User.Existing] => List[User.Existing] = _.values.toList.sortBy(u => u.name: String)
 
   override def create(user: User.Data, withId: Option[User.ID]): IO[User.Existing] =
     val now     = ZonedDateTime.now()
     val created = User.Existing(withId.getOrElse(User.ID(UUID.randomUUID())), now, now, user)
-    store.update(_.updated(created.id, created)).as(created)
+    store.flatModify { users =>
+      if users.values.exists(_.name == user.name) then (users, IO.raiseError(PersistenceError("already_exist", "User already exist")))
+      else (users.updated(created.id, created), IO.pure(created))
+    }
 
   override def readById(id: User.ID): IO[Option[User.Existing]]          = store.get.map(_.get(id))
   override def readByName(name: User.Name): IO[Option[User.Existing]]    = store.get.map(_.values.find(_.name == name))

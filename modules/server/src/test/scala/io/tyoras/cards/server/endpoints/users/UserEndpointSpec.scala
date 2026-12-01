@@ -11,12 +11,13 @@ import io.tyoras.cards.domain.game.stats.model.{PlayerGameStat, PlayerGameStats}
 import io.tyoras.cards.domain.user.UserService
 import io.tyoras.cards.domain.user.model.User
 import io.tyoras.cards.server.endpoints.EndpointSpec
-import io.tyoras.cards.server.endpoints.utils.{InMemoryUserService, TestData, TestRoutes}
+import io.tyoras.cards.server.endpoints.utils.{InMemoryUserService, TestData, TestHttpApp}
 import io.tyoras.cards.server.protocol.fixtures.*
 import io.tyoras.cards.shared.endpoint.ErrorPayloads.Response.ApiMessage
 import io.tyoras.cards.shared.endpoint.users.Payloads
 import io.tyoras.cards.shared.endpoint.users.Payloads.Request.{Creation, PasswordChange}
 import org.http4s.circe.CirceEntityCodec.*
+import io.circe.Json
 import org.http4s.{HttpRoutes, Status}
 import pl.iterators.baklava.EmptyBody
 import sttp.model.Method.{DELETE, GET, PATCH, POST, PUT}
@@ -52,7 +53,8 @@ class UserEndpointSpec extends EndpointSpec:
         override def getPlayerStats(playerId: User.ID): IO[Option[PlayerGameStats]] =
           IO.pure(Option.when(playerId == creator.id)(PlayerGameStats(creator.id, NonEmptyList.one(creatorStats))))
       endpoint <- UserEndpoint.of[IO](users, new TestUserAuthService(users), stats)
-    yield Env(TestRoutes.of(endpoint, creator), users)
+      routes   <- TestHttpApp.of(endpoint, creator)
+    yield Env(routes, users)
 
   /** Run a test against a fresh environment */
   private def withEnv[A](test: Env => A): A = test(makeEnv.unsafeRunSync())
@@ -88,6 +90,29 @@ class UserEndpointSpec extends EndpointSpec:
 
             response.status.code shouldBe Status.UnprocessableContent.code
             (response.body.errors.map(_.field) should contain).allOf("name", "password")
+            e.users.store.get.unsafeRunSync().size shouldBe 2
+          }
+        },
+      onRequest(body = Json.obj("name" -> Json.fromInt(42), "password" -> Json.fromString("password123"), "about" -> Json.fromString("Just arrived")))
+        .respondsWith[ApiMessage](Status.UnprocessableContent, description = "Return 422 when the payload can't be decoded")
+        .assert { ctx =>
+          withEnv { e =>
+            val response = ctx.performRequest(e.routes)
+
+            response.status.code shouldBe Status.UnprocessableContent.code
+            response.body.code shouldBe "validation_error"
+            response.body.errors.map(_.field) should contain("name")
+            e.users.store.get.unsafeRunSync().size shouldBe 2
+          }
+        },
+      onRequest(body = Creation(name = (creator.name: String).some, password = "password123".some, about = "Same name".some))
+        .respondsWith[ApiMessage](Status.Conflict, description = "Return 409 when the user name is already taken")
+        .assert { ctx =>
+          withEnv { e =>
+            val response = ctx.performRequest(e.routes)
+
+            response.status.code shouldBe Status.Conflict.code
+            response.body.code shouldBe "already_exist"
             e.users.store.get.unsafeRunSync().size shouldBe 2
           }
         }
@@ -187,7 +212,27 @@ class UserEndpointSpec extends EndpointSpec:
             response.status.code shouldBe Status.Forbidden.code
             stored(e, other.id) shouldBe Some(other)
           }
+        },
+      onRequest(
+        body = Creation(name = "renamed".some, password = None, about = "New description".some),
+        security = invalidToken,
+        pathParameters = creator.id.unwrap
+      ).respondsWith[AuthFailure](Status.Forbidden, description = "Return 403 when the auth token is invalid").assert { ctx =>
+        withEnv { e =>
+          ctx.performRequest(e.routes).status.code shouldBe Status.Forbidden.code
+          stored(e, creator.id) shouldBe Some(creator)
         }
+      },
+      onRequest(
+        body = Creation(name = "renamed".some, password = None, about = "New description".some),
+        security = expiredToken,
+        pathParameters = creator.id.unwrap
+      ).respondsWith[AuthFailure](Status.Forbidden, description = "Return 403 when the auth token is expired").assert { ctx =>
+        withEnv { e =>
+          ctx.performRequest(e.routes).status.code shouldBe Status.Forbidden.code
+          stored(e, creator.id) shouldBe Some(creator)
+        }
+      }
     ),
     supports(
       DELETE,
@@ -212,7 +257,23 @@ class UserEndpointSpec extends EndpointSpec:
           response.status.code shouldBe Status.Forbidden.code
           stored(e, other.id) shouldBe Some(other)
         }
-      }
+      },
+      onRequest(security = invalidToken, pathParameters = creator.id.unwrap)
+        .respondsWith[AuthFailure](Status.Forbidden, description = "Return 403 when the auth token is invalid")
+        .assert { ctx =>
+          withEnv { e =>
+            ctx.performRequest(e.routes).status.code shouldBe Status.Forbidden.code
+            stored(e, creator.id) shouldBe Some(creator)
+          }
+        },
+      onRequest(security = expiredToken, pathParameters = creator.id.unwrap)
+        .respondsWith[AuthFailure](Status.Forbidden, description = "Return 403 when the auth token is expired")
+        .assert { ctx =>
+          withEnv { e =>
+            ctx.performRequest(e.routes).status.code shouldBe Status.Forbidden.code
+            stored(e, creator.id) shouldBe Some(creator)
+          }
+        }
     )
   )
 
@@ -260,7 +321,25 @@ class UserEndpointSpec extends EndpointSpec:
           withEnv { e =>
             ctx.performRequest(e.routes).status.code shouldBe Status.Forbidden.code
           }
+        },
+      onRequest(
+        body = PasswordChange(oldPassword = (TestData.existingUserPassword: String).some, newPassword = "new_password".some),
+        security = invalidToken,
+        pathParameters = creator.id.unwrap
+      ).respondsWith[AuthFailure](Status.Forbidden, description = "Return 403 when the auth token is invalid").assert { ctx =>
+        withEnv { e =>
+          ctx.performRequest(e.routes).status.code shouldBe Status.Forbidden.code
         }
+      },
+      onRequest(
+        body = PasswordChange(oldPassword = (TestData.existingUserPassword: String).some, newPassword = "new_password".some),
+        security = expiredToken,
+        pathParameters = creator.id.unwrap
+      ).respondsWith[AuthFailure](Status.Forbidden, description = "Return 403 when the auth token is expired").assert { ctx =>
+        withEnv { e =>
+          ctx.performRequest(e.routes).status.code shouldBe Status.Forbidden.code
+        }
+      }
     )
   )
 

@@ -3,7 +3,7 @@ import Dependencies.*
 ThisBuild / organization := "io.tyoras"
 ThisBuild / scalaVersion := "3.10.1"
 
-ThisBuild / tlBaseVersion    := "0.3"
+ThisBuild / tlBaseVersion    := "0.4"
 ThisBuild / tlFatalWarnings  := false // no need for fatal warnings in this project
 ThisBuild / tlJdkRelease     := Some(25)
 
@@ -26,7 +26,8 @@ lazy val baklavaSettings = inConfig(Test)(
            |{
            |  "openapi" : "3.0.1",
            |  "info" : {
-           |    "title" : "Cards API"
+           |    "title" : "Cards API",
+           |    "version" : "${version.value}"
            |  },
            |  "servers" : [
            |    {
@@ -38,11 +39,17 @@ lazy val baklavaSettings = inConfig(Test)(
            |""".stripMargin,
       "views" -> """[{ "name": "client", "filter": "path-excludes:^/admin/" }]"""
     ),
-    // Baklava's output dir is hardcoded to target/baklava: once the plugin's own cleanup hook has generated the docs,
-    // copy the OpenAPI spec to dev_env so the local Swagger UI (dev_env/swagger-ui, which loads ../openapi.yml) can use it
-    Test / testOptions += Tests.Cleanup { () =>
-      val generated = new File("target/baklava/openapi/openapi.yml")
-      if (generated.exists()) IO.copyFile(generated, new File("dev_env/openapi.yml"))
+    // Baklava's output dir is hardcoded to target/baklava: copy the generated OpenAPI spec to dev_env so the local Swagger UI
+    // (dev_env/swagger-ui, which loads ../openapi.yml) can use it. sbt runs the cleanup hooks concurrently, so the copy is chained
+    // inside the plugin's own cleanup hook (the one generating the docs) to be sure it runs after the generation
+    Test / testOptions := (Test / testOptions).value.map {
+      case Tests.Cleanup(generate) =>
+        Tests.Cleanup { (loader: ClassLoader) =>
+          generate(loader)
+          val generated = new File("target/baklava/openapi/openapi.yml")
+          if (generated.exists()) IO.copyFile(generated, new File("dev_env/openapi.yml"))
+        }
+      case other => other
     }
   )
 )

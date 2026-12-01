@@ -17,6 +17,7 @@ import io.tyoras.cards.shared.endpoint.ErrorPayloads.Response.ApiMessage
 import io.tyoras.cards.shared.endpoint.games.Payloads
 import io.tyoras.cards.shared.endpoint.games.war.Payloads.Request.Creation
 import org.http4s.circe.CirceEntityCodec.*
+import io.circe.Json
 import org.http4s.Status
 import sttp.model.Method.{GET, POST}
 
@@ -81,6 +82,34 @@ class WarEndpointSpec extends GameTypeEndpointSpec:
             response.body.code shouldBe "invalid_request"
             e.games.store.get.unsafeRunSync() shouldBe empty
           }
+        },
+      onRequest(body = Json.obj("players" -> Json.arr()))
+        .respondsWith[ApiMessage](Status.UnprocessableContent, description = "Return 422 when the payload can't be decoded")
+        .assert { ctx =>
+          withEnv { e =>
+            val response = ctx.performRequest(e.routes)
+
+            response.status.code shouldBe Status.UnprocessableContent.code
+            response.body.code shouldBe "validation_error"
+            all(response.body.errors.map(_.field)) should startWith("players")
+            e.games.store.get.unsafeRunSync() shouldBe empty
+          }
+        },
+      onRequest(body = Creation(NonEmptyList.of(creator.id, other.id)), security = invalidToken)
+        .respondsWith[AuthFailure](Status.Forbidden, description = "Return 403 when the auth token is invalid")
+        .assert { ctx =>
+          withEnv { e =>
+            ctx.performRequest(e.routes).status.code shouldBe Status.Forbidden.code
+            e.games.store.get.unsafeRunSync() shouldBe empty
+          }
+        },
+      onRequest(body = Creation(NonEmptyList.of(creator.id, other.id)), security = expiredToken)
+        .respondsWith[AuthFailure](Status.Forbidden, description = "Return 403 when the auth token is expired")
+        .assert { ctx =>
+          withEnv { e =>
+            ctx.performRequest(e.routes).status.code shouldBe Status.Forbidden.code
+            e.games.store.get.unsafeRunSync() shouldBe empty
+          }
         }
     )
   )
@@ -103,6 +132,16 @@ class WarEndpointSpec extends GameTypeEndpointSpec:
 
           response.status.code shouldBe Status.Ok.code
           response.body shouldBe List(playerGame.unwrap)
+        }
+      },
+      onRequest(security = invalidToken).respondsWith[AuthFailure](Status.Forbidden, description = "Return 403 when the auth token is invalid").assert { ctx =>
+        withEnv { e =>
+          ctx.performRequest(e.routes).status.code shouldBe Status.Forbidden.code
+        }
+      },
+      onRequest(security = expiredToken).respondsWith[AuthFailure](Status.Forbidden, description = "Return 403 when the auth token is expired").assert { ctx =>
+        withEnv { e =>
+          ctx.performRequest(e.routes).status.code shouldBe Status.Forbidden.code
         }
       }
     )
