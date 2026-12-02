@@ -9,14 +9,13 @@ import org.http4s.implicits.*
 import org.http4s.server.Router
 import org.http4s.server.middleware.{CORS, ErrorHandling, Logger}
 import com.comcast.ip4s.*
-import dev.profunktor.auth.JwtAuthMiddleware
 import dev.profunktor.auth.jwt.JwtAuth
 import fs2.io.net.Network
 import io.tyoras.cards.domain.auth.AuthService
 import io.tyoras.cards.domain.auth.config.AuthConfig
-import io.tyoras.cards.domain.user.model.User
 import io.tyoras.cards.server.config.HttpConfig
 import io.tyoras.cards.server.healtcheck.ServerHealthMonitor
+import io.tyoras.cards.server.middleware.SessionAuthMiddleware
 import org.http4s.server.websocket.WebSocketBuilder2
 
 import scala.util.chaining.*
@@ -45,8 +44,7 @@ object Server:
         authConfig: AuthConfig,
         authService: AuthService[F]
     )(authEndpoint: Endpoint[F], first: Endpoint[F], remaining: Endpoint[F]*): HttpWsApp[F] = wsBuilder =>
-      val jwtAuth        = JwtAuth.hmac(authConfig.secretKey.toCharArray, authConfig.hmacAlgo)
-      val authMiddleware = JwtAuthMiddleware[F, User.Existing](jwtAuth, authService.authenticator)
+      val authMiddleware = SessionAuthMiddleware[F](authConfig, authService)
       val corsMiddleware = httpConfig.corsAllowedOrigins.toSeq match
         case Nil            => CORS.policy // empty means all origins are allowed
         case allowedOrigins => CORS.policy.withAllowOriginHost(allowedOrigins.contains)

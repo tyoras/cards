@@ -1,12 +1,12 @@
 package io.tyoras.cards.tests.domain.auth
 
-import cats.effect.IO
+import cats.effect.{IO, Ref}
 import cats.effect.testing.scalatest.AsyncIOSpec
 import dev.profunktor.auth.jwt.JwtToken
 import fs2.Stream
 import io.github.iltotore.iron.autoRefine
 import io.circe.syntax.*
-import io.tyoras.cards.domain.auth.{AuthService, JWTGenerator, JwtExpiration, UserAuthRepository}
+import io.tyoras.cards.domain.auth.{AuthService, AuthSessionRepository, JWTGenerator, JwtExpiration, UserAuthRepository}
 import io.tyoras.cards.domain.auth.config.AuthConfig
 import io.tyoras.cards.domain.auth.model.*
 import io.tyoras.cards.domain.user.UserService
@@ -17,6 +17,8 @@ import io.tyoras.cards.tests.{pick, userIdGen}
 import org.scalatest.EitherValues
 import org.scalatest.matchers.should.Matchers
 import org.scalatest.wordspec.AsyncWordSpec
+import org.typelevel.log4cats.LoggerFactory
+import org.typelevel.log4cats.slf4j.Slf4jFactory
 import pdi.jwt.JwtClaim
 
 import java.nio.charset.StandardCharsets.UTF_8
@@ -26,6 +28,8 @@ import scala.concurrent.duration.*
 import pl.iterators.kebs.circe.snakified.given
 
 class AuthServiceSpec extends AsyncWordSpec with AsyncIOSpec with Matchers with EitherValues:
+
+  private given LoggerFactory[IO] = Slf4jFactory.create[IO]
 
   private val now  = ZonedDateTime.now()
   private val user = User.Existing(
@@ -60,10 +64,32 @@ class AuthServiceSpec extends AsyncWordSpec with AsyncIOSpec with Matchers with 
       )
     )
 
+  /** Considers every token as having an active session */
+  private val alwaysActiveSessions: AuthSessionRepository[IO] = new AuthSessionRepository[IO]:
+    override def insert(session: AuthSession.Data): IO[AuthSession.Existing]                                  = IO.pure(AuthSession.Existing(now, session))
+    override def isActive(tokenHash: AuthSession.TokenHash, userId: User.ID, now: ZonedDateTime): IO[Boolean] = IO.pure(true)
+    override def deleteByUserId(userId: User.ID): IO[Unit]                                                    = IO.unit
+    override def deleteExpired(now: ZonedDateTime): IO[Unit]                                                  = IO.unit
+    override def deleteAll: IO[Unit]                                                                          = IO.unit
+
+  private class InMemorySessions(val sessions: Ref[IO, List[AuthSession.Data]], failPurge: Boolean) extends AuthSessionRepository[IO]:
+    override def insert(session: AuthSession.Data): IO[AuthSession.Existing] =
+      sessions.update(_ :+ session).as(AuthSession.Existing(now, session))
+    override def isActive(tokenHash: AuthSession.TokenHash, userId: User.ID, now: ZonedDateTime): IO[Boolean] =
+      sessions.get.map(_.exists(s => s.tokenHash.toSeq == tokenHash.toSeq && s.userId == userId && s.expiresAt.isAfter(now)))
+    override def deleteByUserId(userId: User.ID): IO[Unit]   = sessions.update(_.filterNot(_.userId == userId))
+    override def deleteExpired(now: ZonedDateTime): IO[Unit] =
+      if failPurge then IO.raiseError(new RuntimeException("purge failed")) else sessions.update(_.filter(_.expiresAt.isAfter(now)))
+    override def deleteAll: IO[Unit] = sessions.set(Nil)
+
+  private def inMemorySessions(initial: List[AuthSession.Data] = Nil, failPurge: Boolean = false): IO[InMemorySessions] =
+    Ref.of[IO, List[AuthSession.Data]](initial).map(InMemorySessions(_, failPurge))
+
   private def makeService(
       users: List[User.Existing] = List(user),
       userCredentials: List[UserAuth.Existing] = List(credentials(user)),
-      jwtGenerator: JWTGenerator[IO] = (_: User.Existing) => IO.pure(dummyToken)
+      jwtGenerator: JWTGenerator[IO] = (_: User.Existing) => IO.pure(dummyToken),
+      sessionRepository: AuthSessionRepository[IO] = alwaysActiveSessions
   ): IO[AuthService[IO]] =
     val userService: UserService[IO] = new UserService[IO]:
       override def create(data: User.Data, withId: Option[User.ID]): IO[User.Existing] =
@@ -112,7 +138,7 @@ class AuthServiceSpec extends AsyncWordSpec with AsyncIOSpec with Matchers with 
       override def deleteAll: IO[Unit] =
         IO.unit
 
-    AuthService.make(userService, jwtGenerator, hasher, repository, config)
+    AuthService.make(userService, jwtGenerator, hasher, repository, sessionRepository, config)
 
   "AuthService" should {
     "return the user and a token when the supplied password is correct" in {
@@ -181,5 +207,86 @@ class AuthServiceSpec extends AsyncWordSpec with AsyncIOSpec with Matchers with 
         token   <- realJwtGenerator.create(missingUser)
         result  <- service.authenticate(token).attempt
       yield result.left.value shouldBe AuthError.UnknownUser(User.Name("user from jwt"))
+    }
+  }
+
+  "AuthService sessions" should {
+    "store the session of the issued token on login" in {
+      for
+        sessions <- inMemorySessions()
+        service  <- makeService(sessionRepository = sessions)
+        before   <- IO.realTimeInstant
+        result   <- service.login(LoginAttempt(user.name, password))
+        stored   <- sessions.sessions.get
+      yield
+        stored should have size 1
+        stored.head.userId shouldBe user.id
+        stored.head.tokenHash.toSeq shouldBe AuthSession.TokenHash.of(result.token).toSeq
+        stored.head.expiresAt.toInstant.isAfter(before.plusSeconds(4.minutes.toSeconds)) shouldBe true
+    }
+
+    "purge only the expired sessions" in {
+      val expired = AuthSession.Data(AuthSession.TokenHash.of(JwtToken("old-token")), user.id, now.minusDays(1))
+      val active  = AuthSession.Data(AuthSession.TokenHash.of(JwtToken("active-token")), user.id, now.plusDays(1))
+      for
+        sessions <- inMemorySessions(List(expired, active))
+        service  <- makeService(sessionRepository = sessions)
+        _        <- service.purgeExpiredSessions
+        stored   <- sessions.sessions.get
+      yield stored shouldBe List(active)
+    }
+
+    "report a purge failure" in {
+      for
+        sessions <- inMemorySessions(failPurge = true)
+        service  <- makeService(sessionRepository = sessions)
+        result   <- service.purgeExpiredSessions.attempt
+      yield result.left.value.getMessage shouldBe "purge failed"
+    }
+
+    "authenticate a token issued by login" in {
+      for
+        sessions <- inMemorySessions()
+        service  <- makeService(jwtGenerator = realJwtGenerator, sessionRepository = sessions)
+        login    <- service.login(LoginAttempt(user.name, password))
+        result   <- service.authenticate(login.token)
+      yield result shouldBe user
+    }
+
+    "reject a valid token without session" in {
+      for
+        sessions <- inMemorySessions()
+        service  <- makeService(jwtGenerator = realJwtGenerator, sessionRepository = sessions)
+        token    <- realJwtGenerator.create(user)
+        result   <- service.authenticate(token).attempt
+      yield result.left.value shouldBe AuthError.UnknownSession
+    }
+
+    "reject a valid token whose session belongs to another user" in {
+      for
+        token    <- realJwtGenerator.create(user)
+        sessions <- inMemorySessions(List(AuthSession.Data(AuthSession.TokenHash.of(token), userIdGen.pick, now.plusDays(1))))
+        service  <- makeService(jwtGenerator = realJwtGenerator, sessionRepository = sessions)
+        result   <- service.authenticate(token).attempt
+      yield result.left.value shouldBe AuthError.UnknownSession
+    }
+
+    "reject a valid token whose session is expired" in {
+      for
+        token    <- realJwtGenerator.create(user)
+        sessions <- inMemorySessions(List(AuthSession.Data(AuthSession.TokenHash.of(token), user.id, now.minusSeconds(1))))
+        service  <- makeService(jwtGenerator = realJwtGenerator, sessionRepository = sessions)
+        result   <- service.authenticate(token).attempt
+      yield result.left.value shouldBe AuthError.UnknownSession
+    }
+
+    "reject a token after its user sessions are revoked" in {
+      for
+        sessions <- inMemorySessions()
+        service  <- makeService(jwtGenerator = realJwtGenerator, sessionRepository = sessions)
+        login    <- service.login(LoginAttempt(user.name, password))
+        _        <- sessions.deleteByUserId(user.id)
+        result   <- service.authenticate(login.token).attempt
+      yield result.left.value shouldBe AuthError.UnknownSession
     }
   }

@@ -9,6 +9,7 @@ enum AuthError(val message: String) extends Exception(message) with NoStackTrace
   case UnknownUser(user: User.Name)                  extends AuthError(s"$user is unknown")
   case InvalidUserName(userName: User.Name)          extends AuthError(s"Invalid user name: $userName")
   case LoginFailure(userId: User.ID, detail: String) extends AuthError(s"Failed to login user $userId: $detail")
+  case UnknownSession                                extends AuthError("Token is not linked to an active session")
 
 enum UserAuthError(val message: String) extends Exception(message) with NoStackTrace:
   case UserCreationFailure           extends UserAuthError(s"Failed to create the user")

@@ -16,7 +16,12 @@ trait UserAuthService[F[_]]:
   def changeUserPassword(userId: User.ID, oldPassword: Password, newPassword: Password): F[Unit]
 
 object UserAuthService:
-  def of[F[_] : Sync : LoggerFactory](userService: UserService[F], userAuthRepository: UserAuthRepository[F], hasher: Argon2Hasher[F]): UserAuthService[F] =
+  def of[F[_] : Sync : LoggerFactory](
+      userService: UserService[F],
+      userAuthRepository: UserAuthRepository[F],
+      authSessionRepository: AuthSessionRepository[F],
+      hasher: Argon2Hasher[F]
+  ): UserAuthService[F] =
     new UserAuthService[F]:
       private val logger = LoggerFactory.getLogger
 
@@ -48,4 +53,5 @@ object UserAuthService:
           hash              <- Sync[F].fromValidated(UserAuth.PasswordHashBytes.validated(newPasswordHashed.hash).leftMap(UserAuthError.InvalidHash(_)))
           salt              <- Sync[F].fromValidated(UserAuth.PasswordSaltBytes.validated(newPasswordHashed.salt).leftMap(UserAuthError.InvalidSalt(_)))
           _                 <- userAuthRepository.update(userAuth.copy(data = UserAuth.Data(userId, hash, salt)))
+          _                 <- authSessionRepository.deleteByUserId(userId)
         yield ()

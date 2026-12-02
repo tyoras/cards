@@ -5,7 +5,7 @@ import cats.effect.Ref
 import cats.effect.testing.scalatest.AsyncIOSpec
 import fs2.Stream
 import io.github.iltotore.iron.*
-import io.tyoras.cards.domain.auth.UserAuthRepository
+import io.tyoras.cards.domain.auth.{AuthSessionRepository, UserAuthRepository}
 import io.tyoras.cards.domain.auth.UserAuthService
 import io.tyoras.cards.domain.auth.model.*
 import io.tyoras.cards.domain.user.UserService
@@ -46,7 +46,8 @@ class UserAuthServiceSpec extends AsyncWordSpec with AsyncIOSpec with Matchers w
       service: UserAuthService[IO],
       inserted: Ref[IO, List[UserAuth.Data]],
       updated: Ref[IO, List[UserAuth.Existing]],
-      hashCalls: Ref[IO, List[(String, Option[Array[Byte]])]]
+      hashCalls: Ref[IO, List[(String, Option[Array[Byte]])]],
+      revokedSessions: Ref[IO, List[User.ID]]
   )
 
   private def unsupported[A](method: String): IO[A] =
@@ -64,6 +65,7 @@ class UserAuthServiceSpec extends AsyncWordSpec with AsyncIOSpec with Matchers w
       inserted  <- Ref.of[IO, List[UserAuth.Data]](Nil)
       updated   <- Ref.of[IO, List[UserAuth.Existing]](Nil)
       hashCalls <- Ref.of[IO, List[(String, Option[Array[Byte]])]](Nil)
+      revoked   <- Ref.of[IO, List[User.ID]](Nil)
     yield
       val users = new UserService[IO]:
         override def create(data: User.Data, withId: Option[User.ID]): IO[User.Existing] = createUser(data)
@@ -91,7 +93,14 @@ class UserAuthServiceSpec extends AsyncWordSpec with AsyncIOSpec with Matchers w
           hashCalls.update(_ :+ (rawPassword -> salt)) *> hashPassword(rawPassword, salt)
         override def verify(rawPassword: String, hashed: Hashed): IO[Boolean] = unsupported("verify")
 
-      Fixture(UserAuthService.of(users, repository, hasher), inserted, updated, hashCalls)
+      val sessions = new AuthSessionRepository[IO]:
+        override def insert(session: AuthSession.Data): IO[AuthSession.Existing]                                  = unsupported("insert")
+        override def isActive(tokenHash: AuthSession.TokenHash, userId: User.ID, now: ZonedDateTime): IO[Boolean] = unsupported("isActive")
+        override def deleteByUserId(id: User.ID): IO[Unit]                                                        = revoked.update(_ :+ id)
+        override def deleteExpired(now: ZonedDateTime): IO[Unit]                                                  = unsupported("deleteExpired")
+        override def deleteAll: IO[Unit]                                                                          = unsupported("deleteAll")
+
+      Fixture(UserAuthService.of(users, repository, sessions, hasher), inserted, updated, hashCalls, revoked)
 
   "UserAuthService.createNewUser" should {
     "create the user, hash the password, and persist credentials for that user" in {
@@ -186,11 +195,13 @@ class UserAuthServiceSpec extends AsyncWordSpec with AsyncIOSpec with Matchers w
         result  <- harness.service.changeUserPassword(userId, wrongPassword, newPassword).attempt
         hashes  <- harness.hashCalls.get
         updates <- harness.updated.get
+        revoked <- harness.revokedSessions.get
       yield
         result.left.value shouldBe UserAuthError.InvalidOldPassword
         hashes.map(_._1) shouldBe List(wrongPassword)
         hashes.head._2.map(_.toSeq) shouldBe Some(passwordSalt.toSeq)
         updates shouldBe empty
+        revoked shouldBe empty
     }
 
     "rehash and update credentials when the old password is correct" in {
@@ -200,8 +211,10 @@ class UserAuthServiceSpec extends AsyncWordSpec with AsyncIOSpec with Matchers w
         result  <- harness.service.changeUserPassword(userId, password, newPassword).attempt
         calls   <- harness.hashCalls.get
         updates <- harness.updated.get
+        revoked <- harness.revokedSessions.get
       yield
         result shouldBe Right(())
+        revoked shouldBe List(userId)
         calls.map(_._1) shouldBe List(password, newPassword)
         calls.head._2.map(_.toSeq) shouldBe Some(passwordSalt.toSeq)
         calls(1)._2 shouldBe None

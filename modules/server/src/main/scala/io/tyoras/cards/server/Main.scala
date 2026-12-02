@@ -4,6 +4,8 @@ import cats.Parallel
 import cats.effect.*
 import cats.effect.kernel.Resource
 import cats.effect.std.Console
+import cats.effect.syntax.all.*
+import fs2.Stream
 import fs2.io.file.Files
 import fs2.io.net.Network
 import io.tyoras.cards.domain.auth.{AuthService, JWTGenerator, JwtExpiration, UserAuthService}
@@ -31,10 +33,12 @@ import org.typelevel.otel4s.metrics.Meter.Implicits.noop
 import org.typelevel.otel4s.trace.Tracer.Implicits.noop
 import pureconfig.ConfigSource
 import cats.syntax.all.*
-import io.tyoras.cards.persistence.auth.PostgresUserAuthRepository
+import io.tyoras.cards.persistence.auth.{PostgresAuthSessionRepository, PostgresUserAuthRepository}
 import io.tyoras.cards.server.endpoints.games.ers.ERsEndpoint
 import io.tyoras.cards.server.healtcheck.ServerHealthMonitor
 import io.tyoras.cards.util.crypto.Argon2Hasher
+
+import scala.concurrent.duration.*
 
 object Main extends IOApp:
   given LoggerFactory[IO] = Slf4jFactory.create[IO]
@@ -56,10 +60,12 @@ object Main extends IOApp:
       gameStatRepo <- Resource.eval(PostgresGameStatRepository.of[F](dbSessionPool))
       gameService     = GameService.of(gameRepo)
       gameStatService = GameStatService.of[F](gameStatRepo)
-      userAuthRepo <- Resource.eval(PostgresUserAuthRepository.of(dbSessionPool))
-      hasher       <- Resource.eval(Argon2Hasher.make)
-      userAuthService = UserAuthService.of(userService, userAuthRepo, hasher)
-      authService   <- Resource.eval(AuthService.make(userService, jwtGenerator, hasher, userAuthRepo, config.auth))
+      userAuthRepo    <- Resource.eval(PostgresUserAuthRepository.of(dbSessionPool))
+      authSessionRepo <- Resource.eval(PostgresAuthSessionRepository.of(dbSessionPool))
+      hasher          <- Resource.eval(Argon2Hasher.make)
+      userAuthService = UserAuthService.of(userService, userAuthRepo, authSessionRepo, hasher)
+      authService   <- Resource.eval(AuthService.make(userService, jwtGenerator, hasher, userAuthRepo, authSessionRepo, config.auth))
+      _             <- purgeExpiredSessionsPeriodically(authService)
       healthMonitor <- ServerHealthMonitor.of[F](dbSessionPool)
       chatProtocol  <- Resource.eval(ChatProtocol.make(authService))
       gameProtocol  <- GameProtocol.make(authService, gameService, gameStatService)
@@ -74,3 +80,7 @@ object Main extends IOApp:
       adminHttpApp = AdminServer.AdminHttpApp.of(healthEndpoint)
       _ <- (Server.of(config.http, httpWsApp, healthMonitor).serve, AdminServer.of(config.http, adminHttpApp).serve).parTupled
     yield ()
+
+  /** Purges at startup then every hour. A failed purge (already logged by the repository) must not stop the next ones. */
+  private def purgeExpiredSessionsPeriodically[F[_] : Async](authService: AuthService[F]): Resource[F, Unit] =
+    Stream.fixedRateStartImmediately[F](1.hour).evalMap(_ => authService.purgeExpiredSessions.handleError(_ => ())).compile.drain.background.void

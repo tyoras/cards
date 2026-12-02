@@ -26,3 +26,5 @@ class TestAuthService(knownUser: User.Existing = TestData.existingUser) extends 
 
   override def authenticator(jwt: JwtToken): JwtClaim => IO[Option[User.Existing]] =
     claim => decode[UserClaim](claim.content).toOption.filter(_.userId == knownUser.id).as(knownUser).pure
+
+  override def purgeExpiredSessions: IO[Unit] = IO.unit
