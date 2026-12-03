@@ -99,6 +99,8 @@ function runClaude(diff) {
         '--tools', 'Read,Grep,Glob',
         '--allowedTools', 'Read,Grep,Glob',
         '--disallowedTools', ...deniedReads,
+        // No --mcp-config: ignores the MCP servers configured on the machine or in the repository
+        '--strict-mcp-config',
         '--max-turns', '40',
         '--output-format', 'json',
         '--json-schema', readFileSync(`${here}/schema.json`, 'utf8')
