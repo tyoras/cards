@@ -33,6 +33,7 @@ class SessionAuthMiddlewareSpec extends AnyFunSpec with Matchers:
   /** Resolves the user only for the active token, raises UnknownSession for the revoked one and finds no user for the others */
   private val authService = new AuthService[IO]:
     override def login(attempt: LoginAttempt): IO[LoginSuccess]                      = IO.raiseError(new UnsupportedOperationException("login"))
+    override def logout(jwt: JwtToken, userId: User.ID): IO[Unit]                    = IO.raiseError(new UnsupportedOperationException("logout"))
     override def authenticate(jwt: JwtToken): IO[User.Existing]                      = IO.raiseError(new UnsupportedOperationException("authenticate"))
     override def purgeExpiredSessions: IO[Unit]                                      = IO.raiseError(new UnsupportedOperationException("purgeExpiredSessions"))
     override def authenticator(jwt: JwtToken): JwtClaim => IO[Option[User.Existing]] =

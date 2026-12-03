@@ -80,6 +80,37 @@ class PostgresAuthSessionRepositorySpec extends PgIntegrationTest with BeforeAnd
         withSessions(expiredSession).flatMap(_.isActive(expiredHash, playerId, now)).asserting(_ shouldBe false)
     }
 
+    "deleting a session by token hash" should {
+      "only remove the session of that token" in {
+        val otherDeviceHash    = TokenHash.of(JwtToken("other-device-token"))
+        val otherDeviceSession = AuthSession.Data(otherDeviceHash, playerId, now.plusHours(1))
+        for
+          repo        <- withSessions(activeSession, otherDeviceSession, otherSession)
+          _           <- repo.deleteByTokenHash(activeHash, playerId)
+          deleted     <- repo.isActive(activeHash, playerId, now)
+          otherDevice <- repo.isActive(otherDeviceHash, playerId, now)
+          other       <- repo.isActive(otherHash, otherPlayerId, now)
+        yield
+          deleted shouldBe false
+          otherDevice shouldBe true
+          other shouldBe true
+      }
+      "keep the session when it belongs to another user" in {
+        for
+          repo  <- withSessions(activeSession)
+          _     <- repo.deleteByTokenHash(activeHash, otherPlayerId)
+          found <- repo.isActive(activeHash, playerId, now)
+        yield found shouldBe true
+      }
+      "do nothing when the token is unknown" in {
+        for
+          repo  <- withSessions(activeSession)
+          _     <- repo.deleteByTokenHash(otherHash, playerId)
+          found <- repo.isActive(activeHash, playerId, now)
+        yield found shouldBe true
+      }
+    }
+
     "deleting the sessions of a user" should {
       "only remove that user sessions" in {
         for

@@ -25,7 +25,10 @@ object TestHttpApp:
     * authenticating them as the given user.
     */
   def of(endpoint: Endpoint[IO], authenticatedAs: User.Existing): IO[HttpRoutes[IO]] =
-    val authService = new TestAuthService(authenticatedAs)
+    of(endpoint, authenticatedAs, new TestAuthService(authenticatedAs))
+
+  /** Same as above with a given auth service, to check the calls it received */
+  def of(endpoint: Endpoint[IO], authenticatedAs: User.Existing, authService: TestAuthService): IO[HttpRoutes[IO]] =
     for
       authEndpoint <- AuthEndpoint.of[IO](authService)
       wsBuilder    <- WebSocketBuilder2[IO]

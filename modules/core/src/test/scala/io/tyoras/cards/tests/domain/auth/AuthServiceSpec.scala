@@ -68,6 +68,7 @@ class AuthServiceSpec extends AsyncWordSpec with AsyncIOSpec with Matchers with 
   private val alwaysActiveSessions: AuthSessionRepository[IO] = new AuthSessionRepository[IO]:
     override def insert(session: AuthSession.Data): IO[AuthSession.Existing]                                  = IO.pure(AuthSession.Existing(now, session))
     override def isActive(tokenHash: AuthSession.TokenHash, userId: User.ID, now: ZonedDateTime): IO[Boolean] = IO.pure(true)
+    override def deleteByTokenHash(tokenHash: AuthSession.TokenHash, userId: User.ID): IO[Unit]               = IO.unit
     override def deleteByUserId(userId: User.ID): IO[Unit]                                                    = IO.unit
     override def deleteExpired(now: ZonedDateTime): IO[Unit]                                                  = IO.unit
     override def deleteAll: IO[Unit]                                                                          = IO.unit
@@ -77,6 +78,8 @@ class AuthServiceSpec extends AsyncWordSpec with AsyncIOSpec with Matchers with 
       sessions.update(_ :+ session).as(AuthSession.Existing(now, session))
     override def isActive(tokenHash: AuthSession.TokenHash, userId: User.ID, now: ZonedDateTime): IO[Boolean] =
       sessions.get.map(_.exists(s => s.tokenHash.toSeq == tokenHash.toSeq && s.userId == userId && s.expiresAt.isAfter(now)))
+    override def deleteByTokenHash(tokenHash: AuthSession.TokenHash, userId: User.ID): IO[Unit] =
+      sessions.update(_.filterNot(s => s.tokenHash.toSeq == tokenHash.toSeq && s.userId == userId))
     override def deleteByUserId(userId: User.ID): IO[Unit]   = sessions.update(_.filterNot(_.userId == userId))
     override def deleteExpired(now: ZonedDateTime): IO[Unit] =
       if failPurge then IO.raiseError(new RuntimeException("purge failed")) else sessions.update(_.filter(_.expiresAt.isAfter(now)))
@@ -288,5 +291,39 @@ class AuthServiceSpec extends AsyncWordSpec with AsyncIOSpec with Matchers with 
         _        <- sessions.deleteByUserId(user.id)
         result   <- service.authenticate(login.token).attempt
       yield result.left.value shouldBe AuthError.UnknownSession
+    }
+
+    "reject a token after logout" in {
+      for
+        sessions <- inMemorySessions()
+        service  <- makeService(jwtGenerator = realJwtGenerator, sessionRepository = sessions)
+        login    <- service.login(LoginAttempt(user.name, password))
+        before   <- service.authenticate(login.token)
+        _        <- service.logout(login.token, user.id)
+        result   <- service.authenticate(login.token).attempt
+      yield
+        before shouldBe user
+        result.left.value shouldBe AuthError.UnknownSession
+    }
+
+    "only revoke the session of the given token on logout" in {
+      val loggedOut = AuthSession.Data(AuthSession.TokenHash.of(dummyToken), user.id, now.plusDays(1))
+      val remaining = AuthSession.Data(AuthSession.TokenHash.of(JwtToken("other-device-token")), user.id, now.plusDays(1))
+      for
+        sessions <- inMemorySessions(List(loggedOut, remaining))
+        service  <- makeService(sessionRepository = sessions)
+        _        <- service.logout(dummyToken, user.id)
+        stored   <- sessions.sessions.get
+      yield stored shouldBe List(remaining)
+    }
+
+    "not revoke the session of another user on logout" in {
+      val otherUserSession = AuthSession.Data(AuthSession.TokenHash.of(dummyToken), userIdGen.pick, now.plusDays(1))
+      for
+        sessions <- inMemorySessions(List(otherUserSession))
+        service  <- makeService(sessionRepository = sessions)
+        _        <- service.logout(dummyToken, user.id)
+        stored   <- sessions.sessions.get
+      yield stored shouldBe List(otherUserSession)
     }
   }

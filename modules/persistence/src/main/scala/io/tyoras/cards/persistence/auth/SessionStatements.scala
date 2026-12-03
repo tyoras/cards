@@ -28,6 +28,9 @@ object SessionStatements:
     val all: skunk.Command[Void] =
       sql"""DELETE FROM auth_session""".command
 
+    val byTokenHash: skunk.Command[Array[Byte] *: UUID *: EmptyTuple] =
+      sql"""DELETE FROM auth_session WHERE token_hash = $bytea AND user_id = $uuid""".command
+
     val byUserId: skunk.Command[UUID] =
       sql"""DELETE FROM auth_session WHERE user_id = $uuid""".command
 

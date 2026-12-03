@@ -96,6 +96,7 @@ class UserAuthServiceSpec extends AsyncWordSpec with AsyncIOSpec with Matchers w
       val sessions = new AuthSessionRepository[IO]:
         override def insert(session: AuthSession.Data): IO[AuthSession.Existing]                                  = unsupported("insert")
         override def isActive(tokenHash: AuthSession.TokenHash, userId: User.ID, now: ZonedDateTime): IO[Boolean] = unsupported("isActive")
+        override def deleteByTokenHash(tokenHash: AuthSession.TokenHash, userId: User.ID): IO[Unit]               = unsupported("deleteByTokenHash")
         override def deleteByUserId(id: User.ID): IO[Unit]                                                        = revoked.update(_ :+ id)
         override def deleteExpired(now: ZonedDateTime): IO[Unit]                                                  = unsupported("deleteExpired")
         override def deleteAll: IO[Unit]                                                                          = unsupported("deleteAll")

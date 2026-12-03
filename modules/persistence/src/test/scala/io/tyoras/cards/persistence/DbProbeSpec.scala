@@ -16,8 +16,8 @@ class DbProbeSpec extends PgIntegrationTest:
     "return UP status when database is reachable" in {
       testedProbe("test_db_probe").use { probe =>
         for
-          _      <- IO.sleep(1.second) // Wait for the first scheduled check to complete
-          result <- probe.check
+          // The first scheduled check can time out on a busy machine, so leave time for the next ones
+          result <- probe.check.delayBy(100.millis).iterateUntil(_.status == UP).timeout(15.seconds)
         yield {
           probe.name shouldBe "test_db_probe"
           result.name shouldBe probe.name

@@ -1,7 +1,7 @@
 package io.tyoras.cards.server.endpoints.utils
 
 import io.tyoras.cards.domain.auth.AuthService
-import cats.effect.IO
+import cats.effect.{IO, Ref}
 import dev.profunktor.auth.jwt.JwtToken
 import io.tyoras.cards.domain.auth.model.{AuthError, LoginAttempt, LoginSuccess}
 import io.tyoras.cards.domain.user.model.User
@@ -20,6 +20,11 @@ class TestAuthService(knownUser: User.Existing = TestData.existingUser) extends 
         LoginSuccess(TestData.existingUserAuthToken, TestData.existingUser).pure
       case la: LoginAttempt if la.userName == TestData.existingUser.name => AuthError.LoginFailure(TestData.existingUser.id, "wrong password").raiseError
       case LoginAttempt(name, _)                                         => AuthError.UnknownUser(name).raiseError
+
+  /** Every logout received, oldest first */
+  val logouts: Ref[IO, List[(JwtToken, User.ID)]] = Ref.unsafe(Nil)
+
+  override def logout(jwt: JwtToken, userId: User.ID): IO[Unit] = logouts.update(_ :+ (jwt -> userId))
 
   override def authenticate(jwt: JwtToken): IO[User.Existing] =
     IO.raiseUnless(jwt == TestData.existingUserAuthToken)(InvalidToken("unknown token")).as(TestData.existingUser)

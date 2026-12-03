@@ -15,9 +15,9 @@ import pdi.jwt.JwtClaim
 import pdi.jwt.exceptions.JwtException
 import pl.iterators.kebs.circe.snakified.given
 
-// TODO implement logout
 trait AuthService[F[_]]:
   def login(attempt: LoginAttempt): F[LoginSuccess]
+  def logout(jwt: JwtToken, userId: User.ID): F[Unit]
   def authenticator(jwt: JwtToken): JwtClaim => F[Option[User.Existing]]
   def authenticate(jwt: JwtToken): F[User.Existing]
   def purgeExpiredSessions: F[Unit]
@@ -49,16 +49,21 @@ object AuthService:
           _              <- logger.info(user.id.ctx(userIdKey))(s"User logged in successfully")
         yield LoginSuccess(token, user)
 
+      override def logout(jwt: JwtToken, userId: User.ID): F[Unit] =
+        val tokenHash = AuthSession.TokenHash.of(jwt)
+        authSessionRepository.deleteByTokenHash(tokenHash, userId)
+          <* logger.info(userId.ctx(userIdKey))("User logged out - token revoked")
+
       override def authenticator(jwt: JwtToken): JwtClaim => F[Option[User.Existing]] =
         (claim: JwtClaim) =>
           decode[UserClaim](claim.content).fold(
             _ => none[User.Existing].pure,
-            c =>
+            content =>
               for
                 now    <- Clock[F].getZonedDateTimeUTC
-                active <- authSessionRepository.isActive(AuthSession.TokenHash.of(jwt), c.userId, now)
+                active <- authSessionRepository.isActive(AuthSession.TokenHash.of(jwt), content.userId, now)
                 _      <- AuthError.UnknownSession.raiseError.unlessA(active)
-                user   <- userService.readById(c.userId)
+                user   <- userService.readById(content.userId)
               yield user
           )
 

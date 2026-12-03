@@ -40,6 +40,13 @@ object PostgresAuthSessionRepository:
           .onError(logger.error(_)(s"Failed to check auth session for user $userId"))
           .adaptErr(_ => PersistenceError("unexpected_error", "Failed to check auth session"))
 
+      def deleteByTokenHash(tokenHash: TokenHash, userId: User.ID): F[Unit] =
+        sessionPool
+          .use(_.prepareR(SessionStatements.Delete.byTokenHash).use(_.execute(tokenHash, userId.unwrap)))
+          .void
+          .onError(logger.error(_)(s"Failed to delete auth sessions by token for user $userId"))
+          .adaptErr(_ => PersistenceError("unexpected_error", "Failed to delete auth sessions by token"))
+
       override def deleteByUserId(userId: User.ID): F[Unit] =
         sessionPool
           .use(_.prepareR(SessionStatements.Delete.byUserId).use(_.execute(userId.unwrap)))

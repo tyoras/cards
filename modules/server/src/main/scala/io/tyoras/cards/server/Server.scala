@@ -9,7 +9,6 @@ import org.http4s.implicits.*
 import org.http4s.server.Router
 import org.http4s.server.middleware.{CORS, ErrorHandling, Logger}
 import com.comcast.ip4s.*
-import dev.profunktor.auth.jwt.JwtAuth
 import fs2.io.net.Network
 import io.tyoras.cards.domain.auth.AuthService
 import io.tyoras.cards.domain.auth.config.AuthConfig
@@ -49,7 +48,7 @@ object Server:
         case Nil            => CORS.policy // empty means all origins are allowed
         case allowedOrigins => CORS.policy.withAllowOriginHost(allowedOrigins.contains)
       val all          = first +: remaining
-      val authRoutes   = authEndpoint.routes.pipe(corsMiddleware.apply)
+      val authRoutes   = (authEndpoint.routes <+> authMiddleware(authEndpoint.authedRoutes)).pipe(corsMiddleware.apply)
       val authedRoutes = all.map(_.authedRoutes).reduceLeft(_ <+> _).pipe(authMiddleware).pipe(corsMiddleware.apply)
       val httpRoutes   = (all.map(_.routes).reduceLeft(_ <+> _) <+> authedRoutes).pipe(corsMiddleware.apply)
       val wsRoutes     = all.map(_.wsRoutes(wsBuilder)).reduceLeft(_ <+> _).pipe(corsMiddleware.apply)

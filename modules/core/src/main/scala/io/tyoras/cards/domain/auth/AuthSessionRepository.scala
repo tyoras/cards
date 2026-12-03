@@ -11,6 +11,8 @@ trait AuthSessionRepository[F[_]]:
 
   def isActive(tokenHash: TokenHash, userId: User.ID, now: ZonedDateTime): F[Boolean]
 
+  def deleteByTokenHash(tokenHash: TokenHash, userId: User.ID): F[Unit]
+
   def deleteByUserId(userId: User.ID): F[Unit]
 
   def deleteExpired(now: ZonedDateTime): F[Unit]
