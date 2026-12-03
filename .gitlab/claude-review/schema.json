@@ -1,0 +1,27 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["summary", "findings"],
+  "properties": {
+    "summary": {
+      "type": "string",
+      "description": "Two to four sentences: what the change does and the overall verdict"
+    },
+    "findings": {
+      "type": "array",
+      "description": "At most 10 findings, most severe first",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["file", "line", "severity", "title", "body"],
+        "properties": {
+          "file": { "type": "string", "description": "Path relative to the repository root, without a/ or b/ prefix" },
+          "line": { "type": "integer", "description": "Line number in the new version of the file, on an added line" },
+          "severity": { "type": "string", "enum": ["critical", "major", "minor"] },
+          "title": { "type": "string" },
+          "body": { "type": "string", "description": "Failure scenario and suggested fix, in Markdown" }
+        }
+      }
+    }
+  }
+}

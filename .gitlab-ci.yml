@@ -6,6 +6,16 @@ stages:
   - docker_build
   - docker_push
 
+# A branch with an open merge request only gets the merge request pipeline
+workflow:
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+    - if: $CI_COMMIT_TAG
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+    - if: $CI_COMMIT_BRANCH && $CI_OPEN_MERGE_REQUESTS
+      when: never
+    - if: $CI_COMMIT_BRANCH
+
 variables:
   SBT_OPTS: "-Dsbt.global.base=sbt-cache/.sbtboot -Dsbt.boot.directory=sbt-cache/.boot -Dsbt.ivy.home=sbt-cache/.ivy -Dsbt.coursier.home=sbt-cache/.coursier"
   # Instruct Testcontainers to use the daemon of DinD, use port 2375 for non-tls connections.
@@ -29,6 +39,10 @@ variables:
     - "sbt-cache/.ivy"
     - "sbt-cache/.coursier"
 
+# Without rules, a job is excluded from the merge request pipelines
+.all_pipelines: &all_pipelines
+  - when: on_success
+
 # Jobs that only need to read the sbt cache
 .sbt_cache_pull: &sbt_cache_pull
   <<: *sbt_cache
@@ -36,6 +50,7 @@ variables:
 
 unit_test:
   stage: test
+  rules: *all_pipelines
   services:
     # DinD service is required for Testcontainers
     - name: docker:dind
@@ -61,6 +76,7 @@ unit_test:
 
 check_format:
   stage: test
+  rules: *all_pipelines
   cache:
     - *sbt_cache_pull
   script:
@@ -69,11 +85,40 @@ check_format:
 
 check_dependency_update:
   stage: test
+  rules: *all_pipelines
   cache:
     - *sbt_cache_pull
   script:
     - sbt "set dependencyUpdatesFailBuild := true" dependencyUpdates
   allow_failure: true
+
+# Posts a Claude Code review on the merge request, see CONTRIBUTING.md for the required variables
+claude_review:
+  stage: test
+  image: node:24-slim
+  needs: []
+  cache: []
+  allow_failure: true
+  interruptible: true
+  timeout: 15 minutes
+  variables:
+    GIT_DEPTH: "0"
+  rules:
+    # fork merge requests have no access to the tokens
+    - if: $CI_PIPELINE_SOURCE != "merge_request_event" || $CI_MERGE_REQUEST_SOURCE_PROJECT_ID != $CI_MERGE_REQUEST_PROJECT_ID
+      when: never
+    - if: $CI_MERGE_REQUEST_TITLE =~ /^(draft:|\[draft\]|\(draft\))/i
+      when: never
+    # Scala Steward
+    - if: $CI_MERGE_REQUEST_SOURCE_BRANCH_NAME =~ /^(scala-steward|update)\//
+      when: never
+    - when: on_success
+  before_script:
+    - apt-get update && apt-get install -y --no-install-recommends git curl ca-certificates
+    - curl -fsSL https://claude.ai/install.sh | bash
+    - export PATH="$HOME/.local/bin:$PATH"
+  script:
+    - node .gitlab/claude-review/review.mjs
 
 # Builds both native images in a single sbt run, so the shared modules are compiled only once.
 # Runs in parallel with the tests: coverage-instrumented classes must not end up in the released binaries anyway.
