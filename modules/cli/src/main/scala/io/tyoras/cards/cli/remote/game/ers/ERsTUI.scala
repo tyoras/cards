@@ -10,11 +10,11 @@ import io.tyoras.cards.domain.game.ers.model.PlayerGameState.*
 import layoutz.*
 import layoutz.Key.{Char as _, *}
 import cats.syntax.all.*
+import io.tyoras.cards.cli.remote.auth.AuthProvider
 import io.tyoras.cards.cli.remote.game.ers.ERsTUI.Msg.Tick
 import io.tyoras.cards.cli.remote.game.ers.ERsTUI.State.*
 import io.tyoras.cards.cli.tui.TUI.Message
 import io.tyoras.cards.cli.tui.TUI.Message.Notification
-import io.tyoras.cards.cli.tui.TUI.Message.Notification.Error
 import io.tyoras.cards.domain.card.Card
 import io.tyoras.cards.domain.game.ers.penalty
 import layoutz.Border.Round
@@ -69,6 +69,7 @@ object ERsTUI:
     case Backspace
     case SubmitChatMessage(msg: String)
     case Exit
+    case Reconnect
 
   def make[F[_] : Async](
       banner: String,
@@ -76,6 +77,7 @@ object ERsTUI:
       playerNames: Map[PlayerId, String],
       internalState: Ref[F, Option[PlayerGameState]],
       messages: Ref[F, List[Message]],
+      authProvider: AuthProvider[F],
       ersClient: ERsClient[F],
       chatClient: ChatClient.ConnectedClient[F]
   ): Dispatcher[F] => ERsTUI[F] = d =>
@@ -88,7 +90,7 @@ object ERsTUI:
         Loading() -> Cmd.batch(
           Cmd.setTitle(s"Egyptian ratscrew game - ${ersClient.gameId}"),
           Cmd.hideCursor,
-          runEffectCmd(loadState)(e => Msg.DisplayNotif(Error(s"Failed to load initial game state: $e")))
+          runEffectCmd(loadState)(e => Msg.DisplayNotif(Notification.Error(s"Failed to load initial game state: $e")))
         )
 
       override def update(msg: Msg, state: State): (State, Cmd[Msg]) = {
@@ -101,8 +103,9 @@ object ERsTUI:
             state.emptyCurrentMsg() -> runEffectCmd(submitChatMessage(state.currentMsg))(_ =>
               Msg.DisplayNotif(Notification.Error(s"Failed to send chat message: ${state.currentMsg}"))
             )
-          case Msg.Exit => state -> Cmd.exit
-          case _        =>
+          case Msg.Reconnect => state -> runEffectCmd(reconnectPlayer)(_ => Msg.DisplayNotif(Notification.Error("Failed to reconnect")))
+          case Msg.Exit      => state -> Cmd.exit
+          case _             =>
             state match
               case state @ Loading(tick, msgs, crtMsg, writingInChat) =>
                 msg match
@@ -146,6 +149,9 @@ object ERsTUI:
       private def submitChatMessage(msg: String): F[Msg] =
         chatClient.chat(msg).as(Msg.LoadGameState)
 
+      private val reconnectPlayer: F[Msg] =
+        authProvider.reconnect.as(Msg.DisplayNotif(Notification.Info("Reconnection success")))
+
       override def subscriptions(state: State): Sub[Msg] =
         Sub.batch(
           Sub.time.everyMs(350, Tick),
@@ -153,6 +159,7 @@ object ERsTUI:
             case _: Loading     => Sub.none
             case _: RenderState => Sub.time.everyMs(intervalMs = 300, msg = Msg.LoadGameState),
           Sub.onKeyPress {
+            case Key.Char('@') if !state.chatActive                             => Msg.Reconnect.some
             case Key.Char('r') if !state.chatActive                             => Msg.LoadGameState.some
             case Key.Tab                                                        => Msg.ToggleChatFocus.some
             case Key.Char(' ') | Key.Enter if !state.chatActive                 => sendInput(state)
@@ -201,13 +208,13 @@ object ERsTUI:
               case f: Finish         => renderFinish(f)
               case _                 => Text(s"current state: ${s.label}") -> List.empty
 
-        appLayout(columns(box("Game")(leftCol), layout(rightColElems :+ chat :+ "Use <tab> to switch between game and chat."*)))
+        appLayout(columns(box("Game")(leftCol), layout(rightColElems :+ chat :+ row(keyShortcut("tab"), "switch between game and chat")*)))
 
       private def renderInit(state: Init, chatWidth: Int): (Element, List[Element]) =
         layout(
           "Waiting for everyone to be ready before starting the game...",
           br,
-          if state.notReady.contains(playerId) then Text("Press <space> once you are ready to play...") else empty
+          if state.notReady.contains(playerId) then row("Press", keyShortcut("space"), "once you are ready to play...") else empty
         ) -> List(
           box("Player status")(
             layout(
@@ -222,7 +229,7 @@ object ERsTUI:
         )
 
       private def renderPlayerTurn(state: PlayerTurn, chatWidth: Int): (Element, List[Element]) =
-        val playCardMsg = "Press <space> to play your card..."
+        val playCardMsg = row(keyShortcut("space"), "play your card...")
         section(s"Turn ${state.turn} : Battle")(
           layout(
             "Everyone play one card at a time on top of the pile until a face card is played...",
@@ -234,7 +241,7 @@ object ERsTUI:
                     renderCardCount("Hand size", state.handSize),
                     renderCardBack(),
                     br,
-                    if state.waitedPlayer == playerId then playCardMsg.style(Blink) else space(playCardMsg.length)
+                    if state.waitedPlayer == playerId then playCardMsg.style(Blink) else space(playCardMsg.width)
                   )
                 )
               ),
@@ -257,7 +264,7 @@ object ERsTUI:
         )
 
       private def renderChallengeTurn(state: ChallengeTurn, chatWidth: Int): (Element, List[Element]) =
-        val playCardMsg = "Press <space> to play your card..."
+        val playCardMsg = row(keyShortcut("space"), "play your card...")
         section(s"Turn ${state.turn} : Challenge")(
           layout(
             s"By playing a face card ${playerNames(state.challenger)} has challenged ${playerNames(state.challenged)} to also play a face card, ${state.remainingTries}/${state.totalTries} remaining tries.",
@@ -268,7 +275,7 @@ object ERsTUI:
                   renderCardCount("Hand size", state.handSize),
                   renderCardBack(),
                   br,
-                  if state.challenged == playerId then playCardMsg.style(Blink) else space(playCardMsg.length)
+                  if state.challenged == playerId then playCardMsg.style(Blink) else space(playCardMsg.width)
                 )
               ),
               renderPile(state.pileTopCard.some, state.pileSize, slapAllowed = true)
@@ -291,7 +298,7 @@ object ERsTUI:
       private def renderSlapPenalty(state: SlapPenalty, chatWidth: Int): (Element, List[Element]) = {
         val player         = if state.penalizedPlayer == playerId then "You have" else s"${playerNames(state.penalizedPlayer)} has"
         val shouldDiscard  = state.penalizedPlayer == playerId && state.remainingCardsToDiscard > 0 && state.handSize > 0
-        val discardCardMsg = "Press <space> to discard your card..."
+        val discardCardMsg = row(keyShortcut("space"), "discard your card...")
         section(s"Turn ${state.turn} : Slap penalty")(
           layout(
             s"$player slapped the pile but in an invalid situation so $player to discard $penalty card(s).",
@@ -303,8 +310,8 @@ object ERsTUI:
                   if shouldDiscard then state.handTopCard.fold(renderCardBack())(renderCard(_)) else renderCardBack(),
                   br,
                   if shouldDiscard then discardCardMsg.style(Blink)
-                  else if state.notAcked.contains(playerId) then "Press <space> once you are ready to resume playing..."
-                  else space(discardCardMsg.length)
+                  else if state.notAcked.contains(playerId) then row("Press", keyShortcut("space"), "once you are ready to resume playing...")
+                  else space(discardCardMsg.width)
                 )
               ),
               renderPile(state.pileTopCard.some, state.pileSize, slapAllowed = false)
@@ -338,13 +345,13 @@ object ERsTUI:
         statusCard(title, if count < 2 then s"$count CARD" else s"$count CARDS").border(Border.Double)
 
       private def renderPile(pileTopCard: Option[Card], pileSize: Int, slapAllowed: Boolean): Element = {
-        val slapMsg = "Press [S] to slap the pile !"
+        val slapMsg = tightRow(keyShortcut("S"), "lap the pile !")
         section("Pile")(
           layout(
             renderCardCount("Pile size", pileSize),
             pileTopCard.fold(renderCardBack(title = "Empty".some))(topCard => renderCard(topCard, title = "last played".some)).colorBg(BrightWhite),
             br,
-            if pileSize > 0 && slapAllowed then slapMsg else space(slapMsg.length)
+            if pileSize > 0 && slapAllowed then slapMsg else space(slapMsg.width)
           )
         )
       }
@@ -363,7 +370,7 @@ object ERsTUI:
             else empty,
             "Waiting for everyone to be ready before starting the next turn...",
             br,
-            if state.notAcked.contains(playerId) then "Press <space> once you are ready to play next turn..." else empty
+            if state.notAcked.contains(playerId) then row("Press", keyShortcut("space"), "once you are ready to play next turn...") else empty
           )
         ) -> List(
           box("Player status")(
@@ -393,6 +400,6 @@ object ERsTUI:
             br,
             table(headers = Seq("Rank", "Player", "Elimination turn"), rows = rankRows).border(Round),
             br,
-            Text("Press <escape> to quit the game...")
+            row("Press", keyShortcut("escape"), "to quit the game...")
           )
         ) -> List.empty

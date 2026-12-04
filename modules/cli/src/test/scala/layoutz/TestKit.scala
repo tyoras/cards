@@ -49,9 +49,10 @@ object TestKit:
     * a finished app does not swallow keys of the next one.
     */
   final class ScriptedTerminal(scripts: List[List[ScriptedTerminal.Step]]) extends Terminal:
-    private val session = new AtomicInteger(-1)
-    private val queues  = scripts.map(steps => new LinkedBlockingQueue[ScriptedTerminal.Step](java.util.Arrays.asList(steps*)))
-    val output          = ListBuffer.empty[String]
+    private val session       = new AtomicInteger(-1)
+    private val queues        = scripts.map(steps => new LinkedBlockingQueue[ScriptedTerminal.Step](java.util.Arrays.asList(steps*)))
+    private val readerSession = new ThreadLocal[Integer]
+    val output                = ListBuffer.empty[String]
 
     override def enterRawMode(): Unit          = session.incrementAndGet(): Unit
     override def exitRawMode(): Unit           = ()
@@ -66,9 +67,12 @@ object TestKit:
     override def close(): Unit                 = session.incrementAndGet(): Unit
 
     override def readInput(): Int =
-      val current = session.get
-      val queue   = queues.lift(current / 2) // enterRawMode and close both open a new session
-      var result  = Option.empty[Int]
+      // layoutz does not wait for the input thread of a finished app: bound to the session of its first read, a late read of that thread cannot steal the
+      // keys of the next app
+      if readerSession.get == null then readerSession.set(session.get)
+      val current: Int = readerSession.get
+      val queue        = queues.lift(current / 2) // enterRawMode and close both open a new session
+      var result       = Option.empty[Int]
       while result.isEmpty do
         if session.get != current then result = Some(-1)
         else

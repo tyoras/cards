@@ -56,7 +56,13 @@ class WarTUISpec extends AsyncFlatSpec with AsyncIOSpec with Matchers:
       warClient  = FakeWarClient(gameId(1), Nil, calls, failing)
       chatClient = FakeChatClient(Nil, calls, failing)
       result <- Dispatcher.sequential[IO].use { d =>
-        f(Env(WarTUI.make[IO]("WAR BANNER", alice.id, playerNames, gameState, messages, warClient, chatClient)(d), calls, gameState))
+        f(
+          Env(
+            WarTUI.make[IO]("WAR BANNER", alice.id, playerNames, gameState, messages, FakeAuthProvider(alice.id, calls, failing), warClient, chatClient)(d),
+            calls,
+            gameState
+          )
+        )
       }
     yield result
 
@@ -128,6 +134,27 @@ class WarTUISpec extends AsyncFlatSpec with AsyncIOSpec with Matchers:
     withTUI(failing = true) { env =>
       IO(TestKit.run(env.tui.update(Msg.SubmitChatMessage("hi"), Loading(crtMsg = "hi"))._2)).asserting {
         _ shouldBe List(Msg.DisplayNotif(Notification.Error("Failed to send chat message: hi")))
+      }
+    }
+  }
+
+  it should "reconnect the player" in {
+    withTUI() { env =>
+      for
+        (state, cmd) <- IO(env.tui.update(Msg.Reconnect, rendered(init)))
+        msgs         <- IO(TestKit.run(cmd))
+        calls        <- env.calls.get
+      yield
+        state shouldBe rendered(init)
+        msgs shouldBe List(Msg.DisplayNotif(Notification.Info("Reconnection success")))
+        calls shouldBe List("reconnect")
+    }
+  }
+
+  it should "notify when the reconnection fails" in {
+    withTUI(failing = true) { env =>
+      IO(TestKit.run(env.tui.update(Msg.Reconnect, Loading())._2)).asserting {
+        _ shouldBe List(Msg.DisplayNotif(Notification.Error("Failed to reconnect")))
       }
     }
   }
@@ -239,6 +266,7 @@ class WarTUISpec extends AsyncFlatSpec with AsyncIOSpec with Matchers:
   it should "map the keys to game messages when the chat is inactive" in {
     withTUI() { env =>
       IO(TestKit.keyHandler(env.tui.subscriptions(rendered(init)))).asserting { handler =>
+        handler(Key.Char('@')) shouldBe Some(Msg.Reconnect)
         handler(Key.Char('r')) shouldBe Some(Msg.LoadGameState)
         handler(Key.Tab) shouldBe Some(Msg.ToggleChatFocus)
         handler(Key.Char(' ')) shouldBe Some(Msg.SendReady)
@@ -306,7 +334,7 @@ class WarTUISpec extends AsyncFlatSpec with AsyncIOSpec with Matchers:
     withTUI() { env =>
       IO(view(env, Loading(msgs = chatMessages))).asserting { v =>
         v should (include("WAR BANNER").and(include("Loading...")).and(include("Messages")).and(include("hello")).and(include("Bob joined")))
-        v should include("Use <tab> to switch between game and chat.")
+        v should (include("[tab] switch between game and chat").and(include("You can press [@] to reconnect.")))
       }
     }
   }
@@ -314,9 +342,9 @@ class WarTUISpec extends AsyncFlatSpec with AsyncIOSpec with Matchers:
   it should "display the players readiness during the initialisation" in {
     withTUI() { env =>
       IO((view(env, rendered(init)), view(env, rendered(init.copy(ready = Set(alice.id, bob.id), notReady = Set.empty))))).asserting { (notReady, ready) =>
-        notReady should (include("Waiting for everyone to be ready").and(include("Press <space> once you are ready to play...")).and(include("Not ready")))
+        notReady should (include("Waiting for everyone to be ready").and(include("Press [space] once you are ready to play...")).and(include("Not ready")))
         notReady should include("=== Ready to start ===")
-        (ready should not).include("Press <space> once you are ready to play...")
+        (ready should not).include("Press [space] once you are ready to play...")
       }
     }
   }
@@ -324,7 +352,7 @@ class WarTUISpec extends AsyncFlatSpec with AsyncIOSpec with Matchers:
   it should "display the battle turn" in {
     withTUI() { env =>
       IO((view(env, rendered(battle)), view(env, rendered(battleDone)))).asserting { (toPlay, played) =>
-        toPlay should (include("Turn 2 : Battle").and(include("Card to play")).and(include("Press <space> to play your card...")))
+        toPlay should (include("Turn 2 : Battle").and(include("Card to play")).and(include("[space] play your card...")))
         toPlay should (include("=== Waiting cards from players ===").and(include("Waiting")))
         played should include("You have already played your card.")
       }
@@ -335,8 +363,8 @@ class WarTUISpec extends AsyncFlatSpec with AsyncIOSpec with Matchers:
     withTUI() { env =>
       IO((view(env, rendered(war)), view(env, rendered(warVisible)), view(env, rendered(warDone)))).asserting { (hidden, visible, done) =>
         hidden should (include("Turn 3 : War between").and(include("Round 1")).and(include("Round 2")))
-        hidden should include("Press <space> to give a hidden card as prize for the war...")
-        visible should include("Press <space> to play your next card...")
+        hidden should include("[space] give a hidden card as prize for the war...")
+        visible should include("[space] play your next card...")
         done should include("You have already played your card.")
       }
     }
@@ -347,7 +375,7 @@ class WarTUISpec extends AsyncFlatSpec with AsyncIOSpec with Matchers:
       IO(view(env, rendered(winTurn))).asserting { v =>
         v should (include("Turn 3 : Result").and(include("Player Bob has won turn 3 and won 2 cards.")))
         v should (include("Players eliminated during this turn").and(include("Carol")).and(include("Eliminated")))
-        v should (include("Press <space> once you are ready to play next turn...").and(include("=== Ready to play next turn ===")))
+        v should (include("Press [space] once you are ready to play next turn...").and(include("=== Ready to play next turn ===")))
       }
     }
   }
@@ -358,7 +386,7 @@ class WarTUISpec extends AsyncFlatSpec with AsyncIOSpec with Matchers:
       IO(view(env, rendered(won))).asserting { v =>
         v should include("You have won turn 3")
         (v should not).include("Players eliminated during this turn")
-        (v should not).include("Press <space> once you are ready to play next turn...")
+        (v should not).include("Press [space] once you are ready to play next turn...")
       }
     }
   }
@@ -368,7 +396,7 @@ class WarTUISpec extends AsyncFlatSpec with AsyncIOSpec with Matchers:
       IO(view(env, rendered(finish))).asserting { v =>
         v should (include("Game finished after 4 turns.").and(include("The winner is")).and(include("Alice")))
         v should (include("Elimination turn").and(include("Bob")).and(include("Carol")).and(include("Dave")))
-        v should include("Press <escape> to quit the game...")
+        v should include("Press [escape] to quit the game...")
       }
     }
   }

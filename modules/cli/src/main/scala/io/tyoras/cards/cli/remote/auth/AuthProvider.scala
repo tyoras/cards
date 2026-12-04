@@ -1,6 +1,7 @@
 package io.tyoras.cards.cli.remote.auth
 
-import cats.effect.{Ref, Sync}
+import cats.effect.std.AtomicCell
+import cats.effect.{Async, Sync}
 import dev.profunktor.auth.jwt.JwtToken
 import io.tyoras.cards.cli.remote.client.AuthClient
 import io.tyoras.cards.cli.remote.config.AuthConfig
@@ -18,9 +19,10 @@ enum AuthError(detail: String) extends Exception(s"Auth error: $detail") with No
 
 trait AuthProvider[F[_]]:
   def connectedUserCredentials: F[AuthCredentials]
+  def reconnect: F[Unit]
 
 object AuthProvider:
-  def make[F[_] : Sync : LoggerFactory](config: AuthConfig, authClient: AuthClient[F]): F[AuthProvider[F]] =
+  def make[F[_] : Async : LoggerFactory](config: AuthConfig, authClient: AuthClient[F]): F[AuthProvider[F]] =
     val logger                                   = LoggerFactory.getLogger
     val attemptLogin: F[Option[AuthCredentials]] =
       authClient
@@ -29,10 +31,21 @@ object AuthProvider:
         .map(_.some)
         .handleErrorWith(logger.error(_)(s"Login attempt failed").as(None))
 
+    def logout(credentials: AuthCredentials): F[Unit] =
+      authClient.logout(credentials).void
+
     for
-      authRef      <- Ref.of[F, Option[AuthCredentials]](None)
+      authRef      <- AtomicCell[F].of[Option[AuthCredentials]](None)
       loginAttempt <- attemptLogin
       _            <- authRef.set(loginAttempt)
     yield new:
       override def connectedUserCredentials: F[AuthCredentials] =
         authRef.get.flatMap(Sync[F].fromOption(_, UserNotAuthenticated))
+
+      override def reconnect: F[Unit] =
+        authRef.evalUpdate(
+          _.fold(none.pure)(
+            logout(_)
+              *> attemptLogin
+          )
+        )

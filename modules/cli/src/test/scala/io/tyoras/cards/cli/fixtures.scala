@@ -34,9 +34,11 @@ object fixtures:
 
   def authProvider(userId: User.ID = alice.id): AuthProvider[IO] = new:
     override def connectedUserCredentials: IO[AuthCredentials] = IO.pure(AuthCredentials(userId, token))
+    override def reconnect: IO[Unit]                           = IO.unit
 
   val unauthenticated: AuthProvider[IO] = new:
     override def connectedUserCredentials: IO[AuthCredentials] = IO.raiseError(UserNotAuthenticated)
+    override def reconnect: IO[Unit]                           = IO.unit
 
   /** Websocket client recording the connection requests and always connecting to the given connection */
   def wsClient(connection: WSConnectionHighLevel[IO], requests: Ref[IO, List[WSRequest]]): WSClient[IO] = new:

@@ -42,6 +42,7 @@ object GameStartMenuTUI:
     case DisplayNotif(notif: Notification)
     case Output(gameId: Game.ID)
     case Back
+    case Reconnect
 
   def make[F[_] : Async](
       gameType: GameType,
@@ -98,7 +99,8 @@ object GameStartMenuTUI:
               fireEffectCmd(gameId.complete(id)),
               Cmd.exit
             )
-          case (_, _) => state -> Cmd.none
+          case (Msg.Reconnect, _) => state -> runEffectCmd(reconnectPlayer)(_ => Msg.DisplayNotif(Notification.Error("Failed to reconnect")))
+          case (_, _)             => state -> Cmd.none
 
       private val listPlayers: F[Msg] =
         for
@@ -132,6 +134,9 @@ object GameStartMenuTUI:
           _ <- Either.cond(selected.contains(creation.playerId), (), s"You must be included in the selected players list")
         yield NonEmptyList.fromListUnsafe(selected)
 
+      private val reconnectPlayer: F[Msg] =
+        authProvider.reconnect.as(Msg.DisplayNotif(Notification.Info("Reconnection success")))
+
       override def subscriptions(state: State): Sub[Msg] =
         Sub.onKeyPress {
           case Key.Up | Key.Char('k')   => Msg.MoveUp.some
@@ -142,6 +147,7 @@ object GameStartMenuTUI:
               case _: Menu     => Msg.Submit.some
           case Key.Enter                                       => Msg.Submit.some
           case Key.Escape if state.mode.isInstanceOf[Creation] => Msg.Back.some
+          case Key.Char('@')                                   => Msg.Reconnect.some
           case _                                               => None
         }
 

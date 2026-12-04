@@ -81,9 +81,9 @@ object WarCli:
             chatFiber    <- handleChatOutput(chatClient, messagesRef, logger)
             creds        <- authProvider.connectedUserCredentials
             _            <- warClient.getState // load the current state once
-            _            <- TUI.runTUI(WarTUI.make(banner, creds.userId, playerNames, gameStateRef, messagesRef, warClient, chatClient), terminal = terminal)
-            _            <- (warClient.quit >> logger.info("Disconnected gracefully")).race(Async[F].sleep(2.second) >> logger.warn("disconnection timeout"))
-            _            <- (chatClient.disconnect >> logger.info("Disconnected gracefully from chat"))
+            _ <- TUI.runTUI(WarTUI.make(banner, creds.userId, playerNames, gameStateRef, messagesRef, authProvider, warClient, chatClient), terminal = terminal)
+            _ <- (warClient.quit >> logger.info("Disconnected gracefully")).race(Async[F].sleep(2.second) >> logger.warn("disconnection timeout"))
+            _ <- (chatClient.disconnect >> logger.info("Disconnected gracefully from chat"))
               .race(Async[F].sleep(2.second) >> logger.warn("Chat disconnection timeout"))
             _ <- logger.debug("Stop consuming server message stream") >> gameFiber.join >> logger.debug("server message stream stopped")
             _ <- logger.debug("Stop consuming chat message stream") >> chatFiber.join >> logger.debug("chat stream stopped")

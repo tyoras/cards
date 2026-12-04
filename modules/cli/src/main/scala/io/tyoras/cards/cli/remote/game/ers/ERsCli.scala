@@ -81,9 +81,9 @@ object ERsCli:
             chatFiber    <- handleChatOutput(chatClient, messagesRef, logger)
             creds        <- authProvider.connectedUserCredentials
             _            <- ersClient.getState // load the current state once
-            _            <- TUI.runTUI(ERsTUI.make(banner, creds.userId, playerNames, gameStateRef, messagesRef, ersClient, chatClient), terminal = terminal)
-            _            <- (ersClient.quit >> logger.info("Disconnected gracefully")).race(Async[F].sleep(2.second) >> logger.warn("disconnection timeout"))
-            _            <- (chatClient.disconnect >> logger.info("Disconnected gracefully from chat"))
+            _ <- TUI.runTUI(ERsTUI.make(banner, creds.userId, playerNames, gameStateRef, messagesRef, authProvider, ersClient, chatClient), terminal = terminal)
+            _ <- (ersClient.quit >> logger.info("Disconnected gracefully")).race(Async[F].sleep(2.second) >> logger.warn("disconnection timeout"))
+            _ <- (chatClient.disconnect >> logger.info("Disconnected gracefully from chat"))
               .race(Async[F].sleep(2.second) >> logger.warn("Chat disconnection timeout"))
             _ <- logger.debug("Stop consuming server message stream") >> gameFiber.join >> logger.debug("server message stream stopped")
             _ <- logger.debug("Stop consuming chat message stream") >> chatFiber.join >> logger.debug("chat stream stopped")

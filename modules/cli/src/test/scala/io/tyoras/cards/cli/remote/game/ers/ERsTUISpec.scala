@@ -70,7 +70,13 @@ class ERsTUISpec extends AsyncFlatSpec with AsyncIOSpec with Matchers:
       ersClient  = FakeERsClient(gameId(1), Nil, calls, failing)
       chatClient = FakeChatClient(Nil, calls, failing)
       result <- Dispatcher.sequential[IO].use { d =>
-        f(Env(ERsTUI.make[IO]("ERS BANNER", alice.id, playerNames, gameState, messages, ersClient, chatClient)(d), calls, gameState))
+        f(
+          Env(
+            ERsTUI.make[IO]("ERS BANNER", alice.id, playerNames, gameState, messages, FakeAuthProvider(alice.id, calls, failing), ersClient, chatClient)(d),
+            calls,
+            gameState
+          )
+        )
       }
     yield result
 
@@ -142,6 +148,27 @@ class ERsTUISpec extends AsyncFlatSpec with AsyncIOSpec with Matchers:
     withTUI(failing = true) { env =>
       IO(TestKit.run(env.tui.update(Msg.SubmitChatMessage("hi"), Loading(crtMsg = "hi"))._2)).asserting {
         _ shouldBe List(Msg.DisplayNotif(Notification.Error("Failed to send chat message: hi")))
+      }
+    }
+  }
+
+  it should "reconnect the player" in {
+    withTUI() { env =>
+      for
+        (state, cmd) <- IO(env.tui.update(Msg.Reconnect, rendered(init)))
+        msgs         <- IO(TestKit.run(cmd))
+        calls        <- env.calls.get
+      yield
+        state shouldBe rendered(init)
+        msgs shouldBe List(Msg.DisplayNotif(Notification.Info("Reconnection success")))
+        calls shouldBe List("reconnect")
+    }
+  }
+
+  it should "notify when the reconnection fails" in {
+    withTUI(failing = true) { env =>
+      IO(TestKit.run(env.tui.update(Msg.Reconnect, Loading())._2)).asserting {
+        _ shouldBe List(Msg.DisplayNotif(Notification.Error("Failed to reconnect")))
       }
     }
   }
@@ -245,6 +272,7 @@ class ERsTUISpec extends AsyncFlatSpec with AsyncIOSpec with Matchers:
   it should "map the keys to game messages when the chat is inactive" in {
     withTUI() { env =>
       IO(TestKit.keyHandler(env.tui.subscriptions(rendered(init)))).asserting { handler =>
+        handler(Key.Char('@')) shouldBe Some(Msg.Reconnect)
         handler(Key.Char('r')) shouldBe Some(Msg.LoadGameState)
         handler(Key.Tab) shouldBe Some(Msg.ToggleChatFocus)
         handler(Key.Char(' ')) shouldBe Some(Msg.SendReady)
@@ -265,6 +293,7 @@ class ERsTUISpec extends AsyncFlatSpec with AsyncIOSpec with Matchers:
         )
       }.asserting { (typing, empty) =>
         typing(Key.Char('s')) shouldBe Some(Msg.TypeChar('s'))
+        typing(Key.Char('@')) shouldBe Some(Msg.TypeChar('@'))
         typing(Key.Char(' ')) shouldBe Some(Msg.TypeChar(' '))
         typing(Key.Backspace) shouldBe Some(Msg.Backspace)
         typing(Key.Enter) shouldBe Some(Msg.SubmitChatMessage("hey"))
@@ -340,7 +369,7 @@ class ERsTUISpec extends AsyncFlatSpec with AsyncIOSpec with Matchers:
     withTUI() { env =>
       IO(view(env, Loading(msgs = chatMessages))).asserting { v =>
         v should (include("ERS BANNER").and(include("Loading...")).and(include("Messages")).and(include("hello")).and(include("Bob joined")))
-        v should include("Use <tab> to switch between game and chat.")
+        v should (include("[tab] switch between game and chat").and(include("You can press [@] to reconnect.")))
       }
     }
   }
@@ -348,9 +377,9 @@ class ERsTUISpec extends AsyncFlatSpec with AsyncIOSpec with Matchers:
   it should "display the players readiness during the initialisation" in {
     withTUI() { env =>
       IO((view(env, rendered(init)), view(env, rendered(init.copy(ready = Set(alice.id, bob.id), notReady = Set.empty))))).asserting { (notReady, ready) =>
-        notReady should (include("Waiting for everyone to be ready").and(include("Press <space> once you are ready to play...")).and(include("Not ready")))
+        notReady should (include("Waiting for everyone to be ready").and(include("Press [space] once you are ready to play...")).and(include("Not ready")))
         notReady should include("=== Ready to start ===")
-        (ready should not).include("Press <space> once you are ready to play...")
+        (ready should not).include("Press [space] once you are ready to play...")
       }
     }
   }
@@ -359,10 +388,10 @@ class ERsTUISpec extends AsyncFlatSpec with AsyncIOSpec with Matchers:
     withTUI() { env =>
       IO((view(env, rendered(myTurn)), view(env, rendered(bobTurn)))).asserting { (mine, bobs) =>
         mine should (include("Turn 2 : Battle").and(include("Your hand")).and(include("Pile")).and(include("last played")))
-        mine should (include("Press <space> to play your card...").and(include("Press [S] to slap the pile !")))
+        mine should (include("[space] play your card...").and(include("[S]lap the pile !")))
         mine should include("=== Waiting card from player ===")
-        (bobs should not).include("Press <space> to play your card...")
-        (bobs should not).include("Press [S] to slap the pile !")
+        (bobs should not).include("[space] play your card...")
+        (bobs should not).include("[S]lap the pile !")
         bobs should include("Empty")
       }
     }
@@ -372,8 +401,8 @@ class ERsTUISpec extends AsyncFlatSpec with AsyncIOSpec with Matchers:
     withTUI() { env =>
       IO((view(env, rendered(challenged)), view(env, rendered(challenging)))).asserting { (mine, bobs) =>
         mine should (include("Turn 2 : Challenge").and(include("Bob has challenged Alice")).and(include("1/2 remaining tries")))
-        mine should (include("Press <space> to play your card...").and(include("Press [S] to slap the pile !")))
-        (bobs should not).include("Press <space> to play your card...")
+        mine should (include("[space] play your card...").and(include("[S]lap the pile !")))
+        (bobs should not).include("[space] play your card...")
       }
     }
   }
@@ -383,10 +412,10 @@ class ERsTUISpec extends AsyncFlatSpec with AsyncIOSpec with Matchers:
     withTUI() { env =>
       IO((view(env, rendered(myPenalty)), view(env, rendered(bobPenalty)), view(env, rendered(payed)))).asserting { (mine, bobs, done) =>
         mine should (include("Turn 2 : Slap penalty").and(include("You have slapped the pile")).and(include("discard 1 card(s)")))
-        mine should (include("Press <space> to discard your card...").and(include("=== Waiting card from player ===")))
-        (mine should not).include("Press [S] to slap the pile !")
+        mine should (include("[space] discard your card...").and(include("=== Waiting card from player ===")))
+        (mine should not).include("[S]lap the pile !")
         bobs should include("Bob has slapped the pile")
-        (bobs should not).include("Press <space> to discard your card...")
+        (bobs should not).include("[space] discard your card...")
         (done should not).include("=== Waiting card from player ===")
         done should include("=== Ready to play next turn ===")
       }
@@ -398,7 +427,7 @@ class ERsTUISpec extends AsyncFlatSpec with AsyncIOSpec with Matchers:
       IO(view(env, rendered(winTurn))).asserting { v =>
         v should (include("Turn 3 : Result").and(include("Player Bob has won turn 3 and won 2 cards.")))
         v should (include("Players eliminated during this turn").and(include("Carol")).and(include("Eliminated")))
-        v should (include("Press <space> once you are ready to play next turn...").and(include("=== Ready to play next turn ===")))
+        v should (include("Press [space] once you are ready to play next turn...").and(include("=== Ready to play next turn ===")))
       }
     }
   }
@@ -409,7 +438,7 @@ class ERsTUISpec extends AsyncFlatSpec with AsyncIOSpec with Matchers:
       IO(view(env, rendered(won))).asserting { v =>
         v should include("You have won turn 3")
         (v should not).include("Players eliminated during this turn")
-        (v should not).include("Press <space> once you are ready to play next turn...")
+        (v should not).include("Press [space] once you are ready to play next turn...")
       }
     }
   }
@@ -419,7 +448,7 @@ class ERsTUISpec extends AsyncFlatSpec with AsyncIOSpec with Matchers:
       IO(view(env, rendered(finish))).asserting { v =>
         v should (include("Game finished after 4 turns.").and(include("The winner is")).and(include("Alice")))
         v should (include("Elimination turn").and(include("Bob")).and(include("Carol")).and(include("Dave")))
-        v should include("Press <escape> to quit the game...")
+        v should include("Press [escape] to quit the game...")
       }
     }
   }

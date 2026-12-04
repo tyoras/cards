@@ -3,7 +3,8 @@ package io.tyoras.cards.cli.remote
 import cats.data.NonEmptyList
 import cats.effect.{IO, Ref, Resource}
 import fs2.Stream
-import io.tyoras.cards.cli.fixtures.now
+import io.tyoras.cards.cli.fixtures.{now, token}
+import io.tyoras.cards.cli.remote.auth.{AuthCredentials, AuthProvider}
 import io.tyoras.cards.cli.remote.client.{ChatClient, ERsClient, Game, GamesClient, UsersClient, WarClient}
 import io.tyoras.cards.domain.card.Card
 import io.tyoras.cards.domain.game.Game.ID as GameID
@@ -43,6 +44,11 @@ object fakes:
     override def createERsGame(players: NonEmptyList[PlayerId]): IO[Game]    =
       created.update(_ :+ players).as(Game(gameId(99), now, now, GameTyp.EgyptianRatscrew, players))
     override def connectERsGame(gameId: GameID): Resource[IO, ERsClient[IO]] = ersClient
+
+  /** Auth provider recording the reconnections */
+  class FakeAuthProvider(userId: User.ID, calls: Ref[IO, List[String]], failing: Boolean = false) extends AuthProvider[IO]:
+    override def connectedUserCredentials: IO[AuthCredentials] = IO.pure(AuthCredentials(userId, token))
+    override def reconnect: IO[Unit] = if failing then IO.raiseError(new Exception("reconnect failed")) else calls.update(_ :+ "reconnect")
 
   /** War client recording the calls made to it */
   class FakeWarClient(val gameId: GameID, messages: List[GameMessage], calls: Ref[IO, List[String]], failing: Boolean = false) extends WarClient[IO]:

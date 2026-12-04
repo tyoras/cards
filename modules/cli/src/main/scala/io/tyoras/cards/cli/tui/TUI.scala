@@ -19,13 +19,16 @@ abstract class TUI[F[_], State, Msg] extends LayoutzApp[State, Msg]:
     case Left(err)    => errMsg(err)
   }
 
-  protected def appLayout(elements: layoutz.Element*): layoutz.Element = {
-    box("")(
-      layout(
-        banner(Text(pageBanner)).border(Border.Double).colorBg(Black).color(BrightGreen).center() +: br +: elements*
-      ).center(appWidth)
+  protected def appLayout(elements: layoutz.Element*): layoutz.Element =
+    layout(
+      box("")(
+        layout(
+          banner(Text(pageBanner)).border(Border.Double).colorBg(Black).color(BrightGreen).center() +: br +: elements :+ br :+ box("Tips")(
+            layout(row("You can press", keyShortcut("@"), "to reconnect.")).leftAlign(appWidth)
+          )*
+        ).center(appWidth)
+      )
     ).colorBg(BrightGreen).color(BrightBlack)
-  }
 
   protected def notificationCard(notif: Option[TUI.Message.Notification]): Element =
     notif.fold(Empty) {
@@ -40,6 +43,9 @@ abstract class TUI[F[_], State, Msg] extends LayoutzApp[State, Msg]:
           textInput("Message", currentMsg, "", active)*
       )
     ).border(Round)
+
+  protected def keyShortcut(key: String): Element =
+    tightRow("[", key.color(Magenta), "]").style(Bold)
 
 object TUI:
   val appWidth: Int = 120 // chars

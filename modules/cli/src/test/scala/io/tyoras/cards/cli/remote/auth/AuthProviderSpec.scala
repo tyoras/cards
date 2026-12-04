@@ -16,7 +16,9 @@ class AuthProviderSpec extends AsyncFlatSpec with AsyncIOSpec with Matchers:
   private val config = AuthConfig(alice.name, Password.applyUnsafe("secret-password"))
 
   private def authClient(result: IO[AuthCredentials], calls: Ref[IO, List[(User.Name, Password)]]): AuthClient[IO] =
-    (userName, password) => calls.update(_ :+ (userName -> password)) >> result
+    new AuthClient[IO]:
+      def login(userName: User.Name, password: Password): IO[AuthCredentials] = calls.update(_ :+ (userName -> password)) >> result
+      def logout(credentials: AuthCredentials): IO[Boolean]                   = ???
 
   "AuthProvider" should "login once at creation and provide the credentials" in {
     for

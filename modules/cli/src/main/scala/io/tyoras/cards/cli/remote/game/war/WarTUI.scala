@@ -10,6 +10,7 @@ import io.tyoras.cards.domain.game.war.model.PlayerGameState.*
 import layoutz.*
 import layoutz.Key.{Char as _, *}
 import cats.syntax.all.*
+import io.tyoras.cards.cli.remote.auth.AuthProvider
 import io.tyoras.cards.cli.remote.game.war.WarTUI.Msg.Tick
 import io.tyoras.cards.cli.remote.game.war.WarTUI.State.*
 import io.tyoras.cards.cli.tui.TUI.Message
@@ -67,6 +68,7 @@ object WarTUI:
     case Backspace
     case SubmitChatMessage(msg: String)
     case Exit
+    case Reconnect
 
   def make[F[_] : Async](
       banner: String,
@@ -74,6 +76,7 @@ object WarTUI:
       playerNames: Map[PlayerId, String],
       internalState: Ref[F, Option[PlayerGameState]],
       messages: Ref[F, List[Message]],
+      authProvider: AuthProvider[F],
       warClient: WarClient[F],
       chatClient: ChatClient.ConnectedClient[F]
   ): Dispatcher[F] => WarTUI[F] = d =>
@@ -98,8 +101,9 @@ object WarTUI:
             state.emptyCurrentMsg() -> runEffectCmd(submitChatMessage(state.currentMsg))(_ =>
               Msg.DisplayNotif(Notification.Error(s"Failed to send chat message: ${state.currentMsg}"))
             )
-          case Msg.Exit => state -> Cmd.exit
-          case _        =>
+          case Msg.Reconnect => state -> runEffectCmd(reconnectPlayer)(_ => Msg.DisplayNotif(Notification.Error("Failed to reconnect")))
+          case Msg.Exit      => state -> Cmd.exit
+          case _             =>
             state match
               case state @ Loading(tick, msgs, crtMsg, writingInChat) =>
                 msg match
@@ -134,6 +138,9 @@ object WarTUI:
       private def submitChatMessage(msg: String): F[Msg] =
         chatClient.chat(msg).as(Msg.LoadGameState)
 
+      private val reconnectPlayer: F[Msg] =
+        authProvider.reconnect.as(Msg.DisplayNotif(Notification.Info("Reconnection success")))
+
       override def subscriptions(state: State): Sub[Msg] =
         Sub.batch(
           Sub.time.everyMs(350, Tick),
@@ -141,6 +148,7 @@ object WarTUI:
             case _: Loading     => Sub.none
             case _: RenderState => Sub.time.everyMs(intervalMs = 300, msg = Msg.LoadGameState),
           Sub.onKeyPress {
+            case Key.Char('@') if !state.chatActive                             => Msg.Reconnect.some
             case Key.Char('r') if !state.chatActive                             => Msg.LoadGameState.some
             case Key.Tab                                                        => Msg.ToggleChatFocus.some
             case Key.Char(' ') | Key.Enter if !state.chatActive                 => sendInput(state)
@@ -179,13 +187,13 @@ object WarTUI:
               case f: Finish        => renderFinish(f)
               case _                => Text(s"current state: ${s.label}") -> List.empty
 
-        appLayout(columns(leftCol, layout(rightColElems :+ chat :+ "Use <tab> to switch between game and chat."*)))
+        appLayout(columns(leftCol, layout(rightColElems :+ chat :+ row(keyShortcut("tab"), "switch between game and chat")*)))
 
       private def renderInit(state: Init, chatWidth: Int): (Element, List[Element]) =
         layout(
           "Waiting for everyone to be ready before starting the game...",
           br,
-          if state.notReady.contains(playerId) then Text("Press <space> once you are ready to play...") else empty
+          if state.notReady.contains(playerId) then row("Press", keyShortcut("space"), "once you are ready to play...") else empty
         ) -> List(
           box("Player status")(
             layout(
@@ -210,7 +218,7 @@ object WarTUI:
               layout(
                 section("Card to play")(renderCard(state.pickFirstCard.get)),
                 br,
-                "Press <space> to play your card...".style(Blink)
+                row(keyShortcut("space"), "play your card...").style(Blink)
               )
             else "You have already played your card."
           )
@@ -255,7 +263,7 @@ object WarTUI:
               layout(
                 section("Card to play")(nextCard),
                 br,
-                s"Press <space> to $action...".style(Blink)
+                row(keyShortcut("space"), s"$action...").style(Blink)
               )
             else "You have already played your card."
           )
@@ -287,7 +295,7 @@ object WarTUI:
             else empty,
             "Waiting for everyone to be ready before starting the next turn...",
             br,
-            if state.notAcked.contains(playerId) then "Press <space> once you are ready to play next turn..." else empty
+            if state.notAcked.contains(playerId) then row("Press", keyShortcut("space"), "once you are ready to play next turn...") else empty
           )
         ) -> List(
           box("Player status")(
@@ -317,6 +325,6 @@ object WarTUI:
             br,
             table(headers = Seq("Rank", "Player", "Elimination turn"), rows = rankRows).border(Round),
             br,
-            Text("Press <escape> to quit the game...")
+            row("Press", keyShortcut("escape"), "to quit the game...")
           )
         ) -> List.empty
