@@ -94,7 +94,10 @@ check_dependency_update:
 claude_review:
   stage: test
   image: node:24-slim
-  needs: []
+  # Only review once the unit tests pass (no need for their artifacts)
+  needs:
+    - job: unit_test
+      artifacts: false
   cache: []
   allow_failure: true
   interruptible: true
