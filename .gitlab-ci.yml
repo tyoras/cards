@@ -1,4 +1,4 @@
-image: "sbtscala/scala-sbt:graalvm-community-25.0.2_1.13.1_3.10.1"
+image: "sbtscala/scala-sbt:graalvm-community-25.0.2_1.13.2_3.10.1"
 
 stages:
   - test

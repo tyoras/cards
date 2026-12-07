@@ -1,4 +1,4 @@
-FROM sbtscala/scala-sbt:graalvm-community-25.0.2_1.13.0_3.9.0 AS builder
+FROM sbtscala/scala-sbt:graalvm-community-25.0.2_1.13.2_3.10.1 AS builder
 
 ARG MODULE
 

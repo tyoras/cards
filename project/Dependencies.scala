@@ -26,7 +26,7 @@ object Dependencies {
       }
 
       case object pureconfig {
-        val pureconfigVersion        = "0.17.11"
+        val pureconfigVersion        = "0.17.12"
         val `pureconfig-core`        = "com.github.pureconfig" %% "pureconfig-core"        % pureconfigVersion
         val `pureconfig-cats-effect` = "com.github.pureconfig" %% "pureconfig-cats-effect" % pureconfigVersion
         val `pureconfig-http4s`      = "com.github.pureconfig" %% "pureconfig-http4s"      % pureconfigVersion
@@ -70,7 +70,7 @@ object Dependencies {
     }
 
     case object scalaland {
-      val chimneyVersion = "2.1.1"
+      val chimneyVersion = "2.1.2"
       val chimney        = "io.scalaland" %% "chimney"      % chimneyVersion
       val `chimney-cats` = "io.scalaland" %% "chimney-cats" % chimneyVersion
     }
