@@ -5,6 +5,7 @@ stages:
   - deploy
   - docker_build
   - docker_push
+  - release
 
 # Pipelines only run for merge requests, the default branch and protected tags
 # (a branch without a merge request gets no pipeline: open a draft merge request to test it)
@@ -257,3 +258,22 @@ Push tag:
     - docker tag $CI_REGISTRY_IMAGE/server:$CI_COMMIT_SHA tyoras/cards-server:$CI_COMMIT_REF_NAME
     - docker push tyoras/cards:$CI_COMMIT_REF_NAME
     - docker push tyoras/cards-server:$CI_COMMIT_REF_NAME
+
+# Creates the GitLab release of the tag once its images are pushed, with release notes written by Claude Code
+# (falls back to the commit list). Tags are created by scripts/release.sh, see CONTRIBUTING.md
+release:
+  stage: release
+  image: node:24-slim
+  cache: []
+  dependencies: []
+  timeout: 15 minutes
+  variables:
+    GIT_DEPTH: "0"
+  rules:
+    - if: $CI_COMMIT_TAG
+  before_script:
+    - apt-get update && apt-get install -y --no-install-recommends git curl ca-certificates
+    - curl -fsSL https://claude.ai/install.sh | bash
+    - export PATH="$HOME/.local/bin:$PATH"
+  script:
+    - node .gitlab/release/release.mjs
