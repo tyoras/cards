@@ -40,25 +40,28 @@ object ERsCli:
       |
       | EGYPTIAN RATSCREW""".stripMargin
 
-  def make[F[_] : Async : Concurrent : LoggerFactory](using console: Console[F]): F[ERsCli[F]] =
+  final case class Config(autoPlay: Boolean)
+
+  def make[F[_] : Async : Concurrent : LoggerFactory](config: Config)(using console: Console[F]): F[ERsCli[F]] =
     for
-      config            <- parseConfig.onError(e => console.errorln(s"Failed to parse config: $e"))
+      clientConfig      <- parseConfig.onError(e => console.errorln(s"Failed to parse config: $e"))
       (http, webSocket) <- Sync[F].delay(HttpClient.newHttpClient()).map { httpClient =>
         (JdkHttpClient(httpClient), JdkWSClient(httpClient))
       }
-      authClient = AuthClient.make(config.client, http)
-      authProvider <- AuthProvider.make(config.auth, authClient)
+      authClient = AuthClient.make(clientConfig.client, http)
+      authProvider <- AuthProvider.make(clientConfig.auth, authClient)
       authedHttpClient = remote.client.authedClient(http, authProvider)
-      usersClient      = UsersClient.make(config.client, authedHttpClient)
-      chatClient       = ChatClient.make(config.client, webSocket, authProvider)
-      gamesClient      = GamesClient.make(config.client, authedHttpClient, webSocket, authProvider)
-    yield new ERsCliImpl[F](authProvider, usersClient, gamesClient, chatClient)
+      usersClient      = UsersClient.make(clientConfig.client, authedHttpClient)
+      chatClient       = ChatClient.make(clientConfig.client, webSocket, authProvider)
+      gamesClient      = GamesClient.make(clientConfig.client, authedHttpClient, webSocket, authProvider)
+    yield new ERsCliImpl[F](authProvider, usersClient, gamesClient, chatClient, config.autoPlay)
 
   private[ers] class ERsCliImpl[F[_] : Async : Concurrent : LoggerFactory](
       authProvider: AuthProvider[F],
       usersClient: UsersClient[F],
       gamesClient: GamesClient[F],
       chatClient: ChatClient[F],
+      autoPlay: Boolean,
       terminal: Option[Terminal] = None
   ) extends ERsCli[F]:
     override val run: F[ExitCode] =
@@ -81,7 +84,10 @@ object ERsCli:
             chatFiber    <- handleChatOutput(chatClient, messagesRef, logger)
             creds        <- authProvider.connectedUserCredentials
             _            <- ersClient.getState // load the current state once
-            _ <- TUI.runTUI(ERsTUI.make(banner, creds.userId, playerNames, gameStateRef, messagesRef, authProvider, ersClient, chatClient), terminal = terminal)
+            _            <- TUI.runTUI(
+              ERsTUI.make(banner, creds.userId, playerNames, gameStateRef, messagesRef, authProvider, ersClient, chatClient, autoPlay),
+              terminal = terminal
+            )
             _ <- (ersClient.quit >> logger.info("Disconnected gracefully")).race(Async[F].sleep(2.second) >> logger.warn("disconnection timeout"))
             _ <- (chatClient.disconnect >> logger.info("Disconnected gracefully from chat"))
               .race(Async[F].sleep(2.second) >> logger.warn("Chat disconnection timeout"))

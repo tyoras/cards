@@ -78,18 +78,21 @@ class ERsCliSpec extends AsyncFlatSpec with AsyncIOSpec with Matchers:
         FakeUsersClient(IO.pure(List(alice, bob, carol))),
         games,
         chatClient(chat),
-        Some(terminal)
+        autoPlay = false,
+        terminal = Some(terminal)
       )
       exitCode <- cli.run.timeout(30.seconds)
       allCalls <- calls.get
     yield (exitCode, allCalls, ansi.replaceAllIn(terminal.output.synchronized(terminal.output.mkString), ""))
 
   "ERsCli" should "be created from the configuration even if the login fails" in
-    TestConsole.resource[IO].use((console, _, inspector) => ERsCli.make[IO](using summon, summon, summon, console).product(inspector.stdErr)).asserting {
-      (cli, stdErr) =>
+    TestConsole
+      .resource[IO]
+      .use((console, _, inspector) => ERsCli.make[IO](ERsCli.Config(autoPlay = false))(using summon, summon, summon, console).product(inspector.stdErr))
+      .asserting { (cli, stdErr) =>
         cli shouldBe a[ERsCli[IO]]
         stdErr shouldBe empty
-    }
+      }
 
   it should "have a banner" in
     IO(ERsCli.banner).asserting(_ should include("EGYPTIAN RATSCREW"))

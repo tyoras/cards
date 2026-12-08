@@ -32,10 +32,10 @@ object Launcher extends CommandIOApp(name = "cards", header = banner, version = 
       autoPlay.map(WarCli.Config.apply).map(WarCommand.apply)
     }
 
-  case object ERsCommand
-  val ersCommandOpts: Opts[ERsCommand.type] =
+  case class ERsCommand(config: ERsCli.Config)
+  val ersCommandOpts: Opts[ERsCommand] =
     Opts.subcommand("egyptian_ratscrew", "Play a game of Egyptian Ratscrew") {
-      Opts(ERsCommand)
+      autoPlay.map(ERsCli.Config.apply).map(ERsCommand.apply)
     }
 
   override def main: Opts[IO[ExitCode]] =
@@ -43,7 +43,7 @@ object Launcher extends CommandIOApp(name = "cards", header = banner, version = 
       .orElse(ersCommandOpts)
       .orElse(warCommandOpts)
       .map {
-        case ERsCommand       => ERsCli.make[IO].flatMap(_.run)
+        case ERsCommand(cfg)  => ERsCli.make[IO](cfg).flatMap(_.run)
         case SchnapsenCommand => IO.println("Not implemented yet").as(ExitCode.Success)
         case WarCommand(cfg)  => WarCli.make[IO](cfg).flatMap(_.run)
       }
@@ -60,6 +60,6 @@ object Launcher extends CommandIOApp(name = "cards", header = banner, version = 
 
   private def launchGame(gameChoice: GameType): IO[ExitCode] =
     gameChoice match
-      case EgyptianRatscrew => ERsCli.make[IO].flatMap(_.run)
-      case War              => WarCli.make[IO](WarCli.Config(false)).flatMap(_.run)
+      case EgyptianRatscrew => ERsCli.make[IO](ERsCli.Config(autoPlay = false)).flatMap(_.run)
+      case War              => WarCli.make[IO](WarCli.Config(autoPlay = false)).flatMap(_.run)
       case _                => IO.println("Not implemented yet").as(ExitCode.Success)

@@ -4,6 +4,7 @@ import cats.effect.testing.scalatest.AsyncIOSpec
 import cats.effect.{ExitCode, IO}
 import com.monovore.decline.{Command, Opts}
 import io.tyoras.cards.cli.remote.Launcher.{ERsCommand, SchnapsenCommand, WarCommand}
+import io.tyoras.cards.cli.remote.game.ers.ERsCli
 import io.tyoras.cards.cli.remote.game.war.WarCli
 import org.scalatest.flatspec.AsyncFlatSpec
 import org.scalatest.matchers.should.Matchers
@@ -23,11 +24,15 @@ class LauncherSpec extends AsyncFlatSpec with AsyncIOSpec with Matchers:
   it should "parse the schnapsen command" in
     IO(parse(Launcher.schnapsenCommandOpts, "schnapsen")).asserting(_ shouldBe Right(SchnapsenCommand))
 
-  it should "parse the egyptian ratscrew command" in
-    IO(parse(Launcher.ersCommandOpts, "egyptian_ratscrew")).asserting(_ shouldBe Right(ERsCommand))
+  it should "parse the egyptian ratscrew command" in {
+    IO((parse(Launcher.ersCommandOpts, "egyptian_ratscrew"), parse(Launcher.ersCommandOpts, "egyptian_ratscrew", "--auto-play"))).asserting { (manual, auto) =>
+      manual shouldBe Right(ERsCommand(ERsCli.Config(autoPlay = false)))
+      auto shouldBe Right(ERsCommand(ERsCli.Config(autoPlay = true)))
+    }
+  }
 
   it should "accept the war command, the schnapsen command, the egyptian ratscrew command and no command at all" in {
-    val commands = List(Nil, List("war"), List("war", "--auto-play"), List("schnapsen"), List("egyptian_ratscrew"))
+    val commands = List(Nil, List("war"), List("war", "--auto-play"), List("schnapsen"), List("egyptian_ratscrew"), List("egyptian_ratscrew", "--auto-play"))
     IO(commands.map(args => parse(Launcher.main, args*))).asserting { results =>
       every(results.map(_.isRight)) shouldBe true
     }

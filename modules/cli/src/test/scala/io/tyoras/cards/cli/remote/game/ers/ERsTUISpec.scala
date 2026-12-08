@@ -4,6 +4,7 @@ import cats.data.NonEmptyList
 import cats.effect.std.Dispatcher
 import cats.effect.testing.scalatest.AsyncIOSpec
 import cats.effect.{IO, Ref}
+import cats.syntax.all.*
 import io.tyoras.cards.cli.fixtures.*
 import io.tyoras.cards.cli.remote.fakes.*
 import io.tyoras.cards.cli.remote.game.ers.ERsTUI.{Msg, State}
@@ -62,7 +63,9 @@ class ERsTUISpec extends AsyncFlatSpec with AsyncIOSpec with Matchers:
 
   private case class Env(tui: ERsTUI[IO], calls: Ref[IO, List[String]], gameState: Ref[IO, Option[PlayerGameState]])
 
-  private def withTUI[A](initialState: Option[PlayerGameState] = Some(init), failing: Boolean = false)(f: Env => IO[A]): IO[A] =
+  private def withTUI[A](initialState: Option[PlayerGameState] = Some(init), failing: Boolean = false, autoPlay: Boolean = false)(
+      f: Env => IO[A]
+  ): IO[A] =
     for
       calls     <- Ref.of[IO, List[String]](Nil)
       gameState <- Ref.of[IO, Option[PlayerGameState]](initialState)
@@ -72,7 +75,10 @@ class ERsTUISpec extends AsyncFlatSpec with AsyncIOSpec with Matchers:
       result <- Dispatcher.sequential[IO].use { d =>
         f(
           Env(
-            ERsTUI.make[IO]("ERS BANNER", alice.id, playerNames, gameState, messages, FakeAuthProvider(alice.id, calls, failing), ersClient, chatClient)(d),
+            ERsTUI
+              .make[IO]("ERS BANNER", alice.id, playerNames, gameState, messages, FakeAuthProvider(alice.id, calls, failing), ersClient, chatClient, autoPlay)(
+                d
+              ),
             calls,
             gameState
           )
@@ -92,6 +98,12 @@ class ERsTUISpec extends AsyncFlatSpec with AsyncIOSpec with Matchers:
         TestKit.hasHideCursor(cmd) shouldBe true
         TestKit.run(cmd) shouldBe List(Msg.GameStateLoaded(init, chatMessages))
       }
+    }
+  }
+
+  it should "start with autoplay enabled when configured" in {
+    withTUI(autoPlay = true) { env =>
+      IO(env.tui.init._1).asserting(_ shouldBe Loading(autoPlay = true))
     }
   }
 
@@ -248,6 +260,71 @@ class ERsTUISpec extends AsyncFlatSpec with AsyncIOSpec with Matchers:
     }
   }
 
+  it should "toggle the autoplay and notify the player" in {
+    withTUI() { env =>
+      IO {
+        val (enabledLoading, cmd) = env.tui.update(Msg.ToggleAutoPlay, Loading())
+        val enabledRender         = env.tui.update(Msg.ToggleAutoPlay, rendered(init))._1
+        val disabledRender        = env.tui.update(Msg.ToggleAutoPlay, enabledRender)._1
+        (enabledLoading, cmd, enabledRender, disabledRender)
+      }.asserting { (enabledLoading, cmd, enabledRender, disabledRender) =>
+        enabledLoading shouldBe Loading(msgs = List(Notification.Info("Autoplay on")), autoPlay = true)
+        TestKit.isNone(cmd) shouldBe true
+        enabledRender.autoPlayEnabled shouldBe true
+        disabledRender.autoPlayEnabled shouldBe false
+        disabledRender.messages shouldBe List(Notification.Info("Autoplay on"), Notification.Info("Autoplay off"))
+      }
+    }
+  }
+
+  it should "keep the autoplay while reloading the game state" in {
+    withTUI() { env =>
+      IO {
+        val loading = env.tui.update(Msg.LoadGameState, RenderState(init, tack = 0, autoPlay = true))._1
+        (loading, env.tui.update(Msg.GameStateLoaded(myTurn, chatMessages), loading)._1)
+      }.asserting { (loading, render) =>
+        loading.autoPlayEnabled shouldBe true
+        render.autoPlayEnabled shouldBe true
+      }
+    }
+  }
+
+  it should "autoplay the expected game input without slapping" in {
+    def autoPlay(gs: PlayerGameState) =
+      withTUI(initialState = Some(gs)) { env =>
+        for
+          (state, cmd) <- IO(env.tui.update(Msg.AutoPlay, RenderState(gs, tack = 0, autoPlay = true)))
+          msgs         <- IO(TestKit.run(cmd))
+          calls        <- env.calls.get
+        yield
+          state shouldBe RenderState(gs, tack = 0, autoPlay = true)
+          (msgs, calls)
+      }
+    List(init, myTurn, bobTurn, challenged, challenging, myPenalty, bobPenalty, winTurn, finish, exitState).traverse(autoPlay).asserting {
+      _ shouldBe List(
+        List(Msg.LoadGameState) -> List("ready"),
+        List(Msg.LoadGameState) -> List("play"),
+        Nil                     -> Nil,
+        List(Msg.LoadGameState) -> List("play"),
+        Nil                     -> Nil,
+        List(Msg.LoadGameState) -> List(s"discard ${aceOfHearts.id}"),
+        List(Msg.LoadGameState) -> List("ready"),
+        List(Msg.LoadGameState) -> List("ready"),
+        Nil                     -> Nil,
+        Nil                     -> Nil
+      )
+    }
+  }
+
+  it should "ignore the autoplay while loading" in {
+    withTUI() { env =>
+      IO(env.tui.update(Msg.AutoPlay, Loading(autoPlay = true))).asserting { (state, cmd) =>
+        state shouldBe Loading(autoPlay = true)
+        TestKit.isNone(cmd) shouldBe true
+      }
+    }
+  }
+
   it should "ignore unsupported messages once rendered" in {
     withTUI() { env =>
       IO(env.tui.update(Msg.MoveUp, rendered(init))).asserting { (state, cmd) =>
@@ -269,11 +346,22 @@ class ERsTUISpec extends AsyncFlatSpec with AsyncIOSpec with Matchers:
     }
   }
 
+  it should "trigger the autoplay periodically when enabled" in {
+    withTUI() { env =>
+      IO((TestKit.timers(env.tui.subscriptions(Loading(autoPlay = true))), TestKit.timers(env.tui.subscriptions(RenderState(init, tack = 0, autoPlay = true)))))
+        .asserting { (loading, render) =>
+          loading shouldBe List(350L -> Msg.Tick, 2500L -> Msg.AutoPlay)
+          render shouldBe List(350L -> Msg.Tick, 300L -> Msg.LoadGameState, 2500L -> Msg.AutoPlay)
+        }
+    }
+  }
+
   it should "map the keys to game messages when the chat is inactive" in {
     withTUI() { env =>
       IO(TestKit.keyHandler(env.tui.subscriptions(rendered(init)))).asserting { handler =>
         handler(Key.Char('@')) shouldBe Some(Msg.Reconnect)
         handler(Key.Char('r')) shouldBe Some(Msg.LoadGameState)
+        handler(Key.Char('a')) shouldBe Some(Msg.ToggleAutoPlay)
         handler(Key.Tab) shouldBe Some(Msg.ToggleChatFocus)
         handler(Key.Char(' ')) shouldBe Some(Msg.SendReady)
         handler(Key.Enter) shouldBe Some(Msg.SendReady)
@@ -370,7 +458,14 @@ class ERsTUISpec extends AsyncFlatSpec with AsyncIOSpec with Matchers:
       IO(view(env, Loading(msgs = chatMessages))).asserting { v =>
         v should (include("ERS BANNER").and(include("Loading...")).and(include("Messages")).and(include("hello")).and(include("Bob joined")))
         v should (include("[tab] switch between game and chat").and(include("You can press [@] to reconnect.")))
+        v should (include("You can press [a] to toggle autoplay.").and(include("Autoplay : OFF")))
       }
+    }
+  }
+
+  it should "display the autoplay status" in {
+    withTUI() { env =>
+      IO(view(env, RenderState(init, tack = 0, autoPlay = true))).asserting(_ should include("Autoplay : ON"))
     }
   }
 
