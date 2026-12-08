@@ -16,9 +16,11 @@ import io.tyoras.cards.domain.auth.model.TokenExpiration
 import io.tyoras.cards.domain.auth.{JWTGenerator, JwtExpiration}
 import io.tyoras.cards.server.endpoints.utils.{TestData, TestHttpApp}
 
-import scala.concurrent.duration.DurationInt
+import scala.concurrent.duration.FiniteDuration
 import pl.iterators.baklava.{AppliedSecurity, HttpBearer, PrimitiveSchema, Schema, SchemaType, SecurityScheme}
 import pl.iterators.kebs.baklava.schema.KebsBaklavaSchema
+
+import java.util.concurrent.TimeUnit.HOURS
 
 trait EndpointSpec
     extends AnyFunSpec with Matchers with BaklavaHttp4s[Unit, Unit, ScalatestAsExecution]
@@ -49,7 +51,7 @@ trait EndpointSpec
 
   /** Token correctly signed for the authenticated user but expired an hour ago */
   lazy val expiredToken: AppliedSecurity =
-    val expiredConfig = TestHttpApp.authConfig.copy(exp = TokenExpiration(-1.hour))
+    val expiredConfig = TestHttpApp.authConfig.copy(exp = TokenExpiration(FiniteDuration(-1, HOURS)))
     JwtExpiration.make[IO].flatMap(JWTGenerator.make(_, expiredConfig).create(TestData.existingUser)).map(t => bearer(t.value)).unsafeRunSync()
 
   /** Plain text body of the responses rejected by the auth middleware */

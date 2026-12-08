@@ -42,23 +42,24 @@ object WarCli:
 
   def make[F[_] : Async : Concurrent : LoggerFactory](config: Config)(using console: Console[F]): F[WarCli[F]] =
     for
-      config            <- parseConfig.onError(e => console.errorln(s"Failed to parse config: $e"))
+      clientConfig      <- parseConfig.onError(e => console.errorln(s"Failed to parse config: $e"))
       (http, webSocket) <- Sync[F].delay(HttpClient.newHttpClient()).map { httpClient =>
         (JdkHttpClient(httpClient), JdkWSClient(httpClient))
       }
-      authClient = AuthClient.make(config.client, http)
-      authProvider <- AuthProvider.make(config.auth, authClient)
+      authClient = AuthClient.make(clientConfig.client, http)
+      authProvider <- AuthProvider.make(clientConfig.auth, authClient)
       authedHttpClient = remote.client.authedClient(http, authProvider)
-      usersClient      = UsersClient.make(config.client, authedHttpClient)
-      chatClient       = ChatClient.make(config.client, webSocket, authProvider)
-      gamesClient      = GamesClient.make(config.client, authedHttpClient, webSocket, authProvider)
-    yield new WarCliImpl[F](authProvider, usersClient, gamesClient, chatClient)
+      usersClient      = UsersClient.make(clientConfig.client, authedHttpClient)
+      chatClient       = ChatClient.make(clientConfig.client, webSocket, authProvider)
+      gamesClient      = GamesClient.make(clientConfig.client, authedHttpClient, webSocket, authProvider)
+    yield new WarCliImpl[F](authProvider, usersClient, gamesClient, chatClient, config.autoPlay)
 
   private[war] class WarCliImpl[F[_] : Async : Concurrent : LoggerFactory](
       authProvider: AuthProvider[F],
       usersClient: UsersClient[F],
       gamesClient: GamesClient[F],
       chatClient: ChatClient[F],
+      autoPlay: Boolean,
       terminal: Option[Terminal] = None
   ) extends WarCli[F]:
     override val run: F[ExitCode] =
@@ -81,7 +82,10 @@ object WarCli:
             chatFiber    <- handleChatOutput(chatClient, messagesRef, logger)
             creds        <- authProvider.connectedUserCredentials
             _            <- warClient.getState // load the current state once
-            _ <- TUI.runTUI(WarTUI.make(banner, creds.userId, playerNames, gameStateRef, messagesRef, authProvider, warClient, chatClient), terminal = terminal)
+            _            <- TUI.runTUI(
+              WarTUI.make(banner, creds.userId, playerNames, gameStateRef, messagesRef, authProvider, warClient, chatClient, autoPlay),
+              terminal = terminal
+            )
             _ <- (warClient.quit >> logger.info("Disconnected gracefully")).race(Async[F].sleep(2.second) >> logger.warn("disconnection timeout"))
             _ <- (chatClient.disconnect >> logger.info("Disconnected gracefully from chat"))
               .race(Async[F].sleep(2.second) >> logger.warn("Chat disconnection timeout"))

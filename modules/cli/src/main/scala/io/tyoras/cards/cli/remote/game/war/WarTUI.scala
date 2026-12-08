@@ -24,10 +24,22 @@ import layoutz.Style.{Blink, Bold}
 trait WarTUI[F[_]] extends TUI[F, State, Msg]
 
 object WarTUI:
-  enum State(val messages: List[Message], val currentMsg: String, val chatActive: Boolean, val tick: Int):
-    case Loading(tack: Int = 0, msgs: List[Message] = List.empty, crtMsg: String = "", active: Boolean = false) extends State(msgs, crtMsg, active, tack)
-    case RenderState(gameState: PlayerGameState, msgs: List[Message] = List.empty, tack: Int, crtMsg: String = "", writingInChat: Boolean = false)
-        extends State(msgs, crtMsg, writingInChat, tack)
+  enum State(val messages: List[Message], val currentMsg: String, val chatActive: Boolean, val tick: Int, val autoPlay: Boolean):
+    case Loading(tack: Int = 0, msgs: List[Message] = List.empty, crtMsg: String = "", active: Boolean = false, auto: Boolean = false)
+        extends State(msgs, crtMsg, active, tack, auto)
+    case RenderState(
+        gameState: PlayerGameState,
+        msgs: List[Message] = List.empty,
+        tack: Int,
+        crtMsg: String = "",
+        writingInChat: Boolean = false,
+        auto: Boolean = false
+    ) extends State(msgs, crtMsg, writingInChat, tack, auto)
+
+    def toggleAutoPlay(): State =
+      this match
+        case l: Loading      => l.copy(auto = !autoPlay)
+        case rs: RenderState => rs.copy(auto = !autoPlay)
 
     def incrementTick(inc: Int = 1): State =
       this match
@@ -69,6 +81,8 @@ object WarTUI:
     case SubmitChatMessage(msg: String)
     case Exit
     case Reconnect
+    case AutoPlay
+    case ToggleAutoPlay
 
   def make[F[_] : Async](
       banner: String,
@@ -78,14 +92,15 @@ object WarTUI:
       messages: Ref[F, List[Message]],
       authProvider: AuthProvider[F],
       warClient: WarClient[F],
-      chatClient: ChatClient.ConnectedClient[F]
+      chatClient: ChatClient.ConnectedClient[F],
+      autoPlay: Boolean = false
   ): Dispatcher[F] => WarTUI[F] = d =>
     new WarTUI[F]:
       override protected def pageBanner: String        = banner
       override protected def dispatcher: Dispatcher[F] = d
 
       override def init: (State, Cmd[Msg]) =
-        Loading() -> Cmd.batch(
+        Loading(auto = autoPlay) -> Cmd.batch(
           Cmd.setTitle(s"War game - ${warClient.gameId}"),
           Cmd.hideCursor,
           runEffectCmd(loadState)(e => Msg.DisplayNotif(Error(s"Failed to load initial game state: $e")))
@@ -101,23 +116,27 @@ object WarTUI:
             state.emptyCurrentMsg() -> runEffectCmd(submitChatMessage(state.currentMsg))(_ =>
               Msg.DisplayNotif(Notification.Error(s"Failed to send chat message: ${state.currentMsg}"))
             )
-          case Msg.Reconnect => state -> runEffectCmd(reconnectPlayer)(_ => Msg.DisplayNotif(Notification.Error("Failed to reconnect")))
-          case Msg.Exit      => state -> Cmd.exit
-          case _             =>
+          case Msg.Reconnect      => state -> runEffectCmd(reconnectPlayer)(_ => Msg.DisplayNotif(Notification.Error("Failed to reconnect")))
+          case Msg.Exit           => state -> Cmd.exit
+          case Msg.ToggleAutoPlay =>
+            val toggled = state.toggleAutoPlay()
+            toggled.addNotif(Notification.Info(if toggled.autoPlay then "Autoplay on" else "Autoplay off")) -> Cmd.none
+          case _ =>
             state match
-              case state @ Loading(tick, msgs, crtMsg, writingInChat) =>
+              case state @ Loading(tick, msgs, crtMsg, writingInChat, auto) =>
                 msg match
-                  case Msg.GameStateLoaded(s, msgs) => RenderState(s, msgs, tick, crtMsg, writingInChat) -> Cmd.none
-                  case _                            => state                                             -> Cmd.none
-              case state @ RenderState(gameState, msgs, tick, crtMsg, writingInChat) =>
+                  case Msg.GameStateLoaded(s, msgs) => RenderState(s, msgs, tick, crtMsg, writingInChat, auto) -> Cmd.none
+                  case _                            => state                                                   -> Cmd.none
+              case state @ RenderState(gameState, msgs, tick, crtMsg, writingInChat, auto) =>
                 msg match
                   case Msg.LoadGameState =>
-                    Loading(crtMsg = crtMsg, active = writingInChat) -> runEffectCmd(loadState)(e =>
+                    Loading(crtMsg = crtMsg, active = writingInChat, auto = auto) -> runEffectCmd(loadState)(e =>
                       Msg.DisplayNotif(Notification.Error(s"Failed to load game state: $e"))
                     )
                   case Msg.SendReady          => state -> runEffectCmd(sendReady)(e => Msg.DisplayNotif(Notification.Error(s"Failed to send ready input: $e")))
                   case Msg.SendPlayCard(card) =>
                     state -> runEffectCmd(sendPlayCard(card))(e => Msg.DisplayNotif(Notification.Error(s"Failed to send play card input: $e")))
+                  case Msg.AutoPlay        => sendInput(state).fold(state -> Cmd.none)(update(_, state))
                   case Msg.ToggleChatFocus => state.copy(writingInChat = !writingInChat)
                   case _                   => state
       }
@@ -147,9 +166,11 @@ object WarTUI:
           state match
             case _: Loading     => Sub.none
             case _: RenderState => Sub.time.everyMs(intervalMs = 300, msg = Msg.LoadGameState),
+          if state.autoPlay then Sub.time.everyMs(intervalMs = 500, msg = Msg.AutoPlay) else Sub.none,
           Sub.onKeyPress {
             case Key.Char('@') if !state.chatActive                             => Msg.Reconnect.some
             case Key.Char('r') if !state.chatActive                             => Msg.LoadGameState.some
+            case Key.Char('a') if !state.chatActive                             => Msg.ToggleAutoPlay.some
             case Key.Tab                                                        => Msg.ToggleChatFocus.some
             case Key.Char(' ') | Key.Enter if !state.chatActive                 => sendInput(state)
             case Key.Escape                                                     => Msg.Exit.some
@@ -162,7 +183,7 @@ object WarTUI:
 
       private def sendInput(state: State): Option[Msg] =
         state match
-          case RenderState(gameState, notif, _, _, _) =>
+          case RenderState(gameState, notif, _, _, _, _) =>
             gameState match
               case s: Init if s.notReady.contains(playerId)           => Msg.SendReady.some
               case s: PlayerWinTurn if s.notAcked.contains(playerId)  => Msg.SendReady.some
@@ -175,10 +196,10 @@ object WarTUI:
         val chat                     = chatElement(state.messages, state.currentMsg, state.chatActive)
         val chatWidth                = chat.width - 4 // minus border*2 + space*2
         val (leftCol, rightColElems) = state match
-          case Loading(tick, _, _, _) =>
+          case Loading(tick, _, _, _, _) =>
             val clockSpinner = spinner("Loading...", tick, SpinnerStyle.Clock)
             row(clockSpinner, clockSpinner, clockSpinner) -> List.empty
-          case RenderState(s, notif, tick, _, _) =>
+          case RenderState(s, notif, tick, _, _, _) =>
             s match
               case i: Init          => renderInit(i, chatWidth)
               case bt: BattleTurn   => renderBattleTurn(bt, chatWidth)
@@ -187,7 +208,12 @@ object WarTUI:
               case f: Finish        => renderFinish(f)
               case _                => Text(s"current state: ${s.label}") -> List.empty
 
-        appLayout(columns(leftCol, layout(rightColElems :+ chat :+ row(keyShortcut("tab"), "switch between game and chat")*)))
+        val autoPlayStatus = box("Settings")(layout(if state.autoPlay then row("●".color(Blue), "Autoplay :", "ON".color(Blue).style(Bold))
+        else row("●".color(Red), "Autoplay :", "OFF".color(Red).style(Bold))).leftAlign(chatWidth)).border(Round)
+
+        appLayout(columns(leftCol, layout(rightColElems :+ autoPlayStatus :+ chat :+ row(keyShortcut("tab"), "switch between game and chat")*)))
+
+      override protected def tips: Seq[Element] = super.tips :+ row("You can press", keyShortcut("a"), "to toggle autoplay.")
 
       private def renderInit(state: Init, chatWidth: Int): (Element, List[Element]) =
         layout(
@@ -199,12 +225,11 @@ object WarTUI:
             layout(
               "=== Ready to start ===".leftAlign(chatWidth),
               kv(playerNames.toSeq.map {
-                case (id, name) if state.ready.contains(id) => rowTight("●".color(Blue), s" $name".style(Bold))             -> "Ready".color(Blue)
-                case (id, name)                             => rowTight("●".color(Red).style(Blink), s" $name".style(Bold)) -> "Not ready".color(Red)
+                case (id, name) if state.ready.contains(id) => row("●".color(Blue), s"$name".style(Bold))             -> "Ready".color(Blue)
+                case (id, name)                             => row("●".color(Red).style(Blink), s"$name".style(Bold)) -> "Not ready".color(Red)
               }*)
             )
-          ).border(Round),
-          br
+          ).border(Round)
         )
 
       private def renderBattleTurn(state: BattleTurn, chatWidth: Int): (Element, List[Element]) =
@@ -232,8 +257,7 @@ object WarTUI:
                 case _ => None
               }*)
             )
-          ).border(Round),
-          br
+          ).border(Round)
         )
 
       private def renderWarTurn(state: WarTurn, chatWidth: Int): (Element, List[Element]) =
@@ -277,8 +301,7 @@ object WarTUI:
                 case _ => None
               }*)
             )
-          ).border(Round),
-          br
+          ).border(Round)
         )
 
       private def renderPlayerWinTurn(state: PlayerWinTurn, chatWidth: Int): (Element, List[Element]) =
@@ -306,8 +329,7 @@ object WarTUI:
                 case (id, name)                             => rowTight("●".color(Red).style(Blink), s" $name".style(Bold)) -> "Not ready".color(Red)
               }*)
             )
-          ).border(Round),
-          br
+          ).border(Round)
         )
 
       private def renderFinish(state: Finish): (Element, List[Element]) =

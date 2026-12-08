@@ -78,7 +78,8 @@ class WarCliSpec extends AsyncFlatSpec with AsyncIOSpec with Matchers:
         FakeUsersClient(IO.pure(List(alice, bob, carol))),
         games,
         chatClient(chat),
-        Some(terminal)
+        autoPlay = false,
+        terminal = Some(terminal)
       )
       exitCode <- cli.run.timeout(30.seconds)
       allCalls <- calls.get

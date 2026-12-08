@@ -12,6 +12,7 @@ import layoutz.Style.Bold
 abstract class TUI[F[_], State, Msg] extends LayoutzApp[State, Msg]:
   protected def dispatcher: Dispatcher[F]
   protected def pageBanner: String
+  protected def tips: Seq[Element] = Seq(row("You can press", keyShortcut("@"), "to reconnect."))
 
   protected def fireEffectCmd[A](effect: F[A]): Cmd[Msg]                      = Cmd.fire(dispatcher.unsafeRunAndForget(effect))
   protected def runEffectCmd(effect: F[Msg])(errMsg: String => Msg): Cmd[Msg] = Cmd.task(dispatcher.unsafeRunSync(effect)) {
@@ -24,7 +25,7 @@ abstract class TUI[F[_], State, Msg] extends LayoutzApp[State, Msg]:
       box("")(
         layout(
           banner(Text(pageBanner)).border(Border.Double).colorBg(Black).color(BrightGreen).center() +: br +: elements :+ br :+ box("Tips")(
-            layout(row("You can press", keyShortcut("@"), "to reconnect.")).leftAlign(appWidth)
+            layout(tips*).leftAlign(appWidth)
           )*
         ).center(appWidth)
       )

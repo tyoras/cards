@@ -4,6 +4,7 @@ import cats.data.{NonEmptyList, NonEmptySet}
 import cats.effect.std.Dispatcher
 import cats.effect.testing.scalatest.AsyncIOSpec
 import cats.effect.{IO, Ref}
+import cats.syntax.all.*
 import io.tyoras.cards.cli.fixtures.*
 import io.tyoras.cards.cli.remote.fakes.*
 import io.tyoras.cards.cli.remote.game.war.WarTUI.{Msg, State}
@@ -48,7 +49,9 @@ class WarTUISpec extends AsyncFlatSpec with AsyncIOSpec with Matchers:
 
   private case class Env(tui: WarTUI[IO], calls: Ref[IO, List[String]], gameState: Ref[IO, Option[PlayerGameState]])
 
-  private def withTUI[A](initialState: Option[PlayerGameState] = Some(init), failing: Boolean = false)(f: Env => IO[A]): IO[A] =
+  private def withTUI[A](initialState: Option[PlayerGameState] = Some(init), failing: Boolean = false, autoPlay: Boolean = false)(
+      f: Env => IO[A]
+  ): IO[A] =
     for
       calls     <- Ref.of[IO, List[String]](Nil)
       gameState <- Ref.of[IO, Option[PlayerGameState]](initialState)
@@ -58,7 +61,10 @@ class WarTUISpec extends AsyncFlatSpec with AsyncIOSpec with Matchers:
       result <- Dispatcher.sequential[IO].use { d =>
         f(
           Env(
-            WarTUI.make[IO]("WAR BANNER", alice.id, playerNames, gameState, messages, FakeAuthProvider(alice.id, calls, failing), warClient, chatClient)(d),
+            WarTUI
+              .make[IO]("WAR BANNER", alice.id, playerNames, gameState, messages, FakeAuthProvider(alice.id, calls, failing), warClient, chatClient, autoPlay)(
+                d
+              ),
             calls,
             gameState
           )
@@ -78,6 +84,12 @@ class WarTUISpec extends AsyncFlatSpec with AsyncIOSpec with Matchers:
         TestKit.hasHideCursor(cmd) shouldBe true
         TestKit.run(cmd) shouldBe List(Msg.GameStateLoaded(init, chatMessages))
       }
+    }
+  }
+
+  it should "start with autoplay enabled when configured" in {
+    withTUI(autoPlay = true) { env =>
+      IO(env.tui.init._1).asserting(_ shouldBe Loading(auto = true))
     }
   }
 
@@ -242,6 +254,69 @@ class WarTUISpec extends AsyncFlatSpec with AsyncIOSpec with Matchers:
     }
   }
 
+  it should "toggle the autoplay and notify the player" in {
+    withTUI() { env =>
+      IO {
+        val (enabledLoading, cmd) = env.tui.update(Msg.ToggleAutoPlay, Loading())
+        val enabledRender         = env.tui.update(Msg.ToggleAutoPlay, rendered(init))._1
+        val disabledRender        = env.tui.update(Msg.ToggleAutoPlay, enabledRender)._1
+        (enabledLoading, cmd, enabledRender, disabledRender)
+      }.asserting { (enabledLoading, cmd, enabledRender, disabledRender) =>
+        enabledLoading shouldBe Loading(msgs = List(Notification.Info("Autoplay on")), auto = true)
+        TestKit.isNone(cmd) shouldBe true
+        enabledRender.autoPlay shouldBe true
+        disabledRender.autoPlay shouldBe false
+        disabledRender.messages shouldBe List(Notification.Info("Autoplay on"), Notification.Info("Autoplay off"))
+      }
+    }
+  }
+
+  it should "keep the autoplay while reloading the game state" in {
+    withTUI() { env =>
+      IO {
+        val loading = env.tui.update(Msg.LoadGameState, RenderState(init, tack = 0, auto = true))._1
+        (loading, env.tui.update(Msg.GameStateLoaded(battle, chatMessages), loading)._1)
+      }.asserting { (loading, render) =>
+        loading.autoPlay shouldBe true
+        render.autoPlay shouldBe true
+      }
+    }
+  }
+
+  it should "autoplay the expected game input" in {
+    def autoPlay(gs: PlayerGameState) =
+      withTUI(initialState = Some(gs)) { env =>
+        for
+          (state, cmd) <- IO(env.tui.update(Msg.AutoPlay, RenderState(gs, tack = 0, auto = true)))
+          msgs         <- IO(TestKit.run(cmd))
+          calls        <- env.calls.get
+        yield
+          state shouldBe RenderState(gs, tack = 0, auto = true)
+          (msgs, calls)
+      }
+    List(init, battle, war, winTurn, battleDone, warDone, finish, exitState).traverse(autoPlay).asserting {
+      _ shouldBe List(
+        List(Msg.LoadGameState) -> List("ready"),
+        List(Msg.LoadGameState) -> List(s"play ${aceOfHearts.id}"),
+        List(Msg.LoadGameState) -> List(s"play ${tenOfClubs.id}"),
+        List(Msg.LoadGameState) -> List("ready"),
+        Nil                     -> Nil,
+        Nil                     -> Nil,
+        Nil                     -> Nil,
+        Nil                     -> Nil
+      )
+    }
+  }
+
+  it should "ignore the autoplay while loading" in {
+    withTUI() { env =>
+      IO(env.tui.update(Msg.AutoPlay, Loading(auto = true))).asserting { (state, cmd) =>
+        state shouldBe Loading(auto = true)
+        TestKit.isNone(cmd) shouldBe true
+      }
+    }
+  }
+
   it should "ignore unsupported messages once rendered" in {
     withTUI() { env =>
       IO(env.tui.update(Msg.MoveUp, rendered(init))).asserting { (state, cmd) =>
@@ -263,11 +338,22 @@ class WarTUISpec extends AsyncFlatSpec with AsyncIOSpec with Matchers:
     }
   }
 
+  it should "trigger the autoplay periodically when enabled" in {
+    withTUI() { env =>
+      IO((TestKit.timers(env.tui.subscriptions(Loading(auto = true))), TestKit.timers(env.tui.subscriptions(RenderState(init, tack = 0, auto = true)))))
+        .asserting { (loading, render) =>
+          loading shouldBe List(350L -> Msg.Tick, 500L -> Msg.AutoPlay)
+          render shouldBe List(350L -> Msg.Tick, 300L -> Msg.LoadGameState, 500L -> Msg.AutoPlay)
+        }
+    }
+  }
+
   it should "map the keys to game messages when the chat is inactive" in {
     withTUI() { env =>
       IO(TestKit.keyHandler(env.tui.subscriptions(rendered(init)))).asserting { handler =>
         handler(Key.Char('@')) shouldBe Some(Msg.Reconnect)
         handler(Key.Char('r')) shouldBe Some(Msg.LoadGameState)
+        handler(Key.Char('a')) shouldBe Some(Msg.ToggleAutoPlay)
         handler(Key.Tab) shouldBe Some(Msg.ToggleChatFocus)
         handler(Key.Char(' ')) shouldBe Some(Msg.SendReady)
         handler(Key.Enter) shouldBe Some(Msg.SendReady)
@@ -287,6 +373,7 @@ class WarTUISpec extends AsyncFlatSpec with AsyncIOSpec with Matchers:
         )
       }.asserting { (typing, empty) =>
         typing(Key.Char('r')) shouldBe Some(Msg.TypeChar('r'))
+        typing(Key.Char('a')) shouldBe Some(Msg.TypeChar('a'))
         typing(Key.Char(' ')) shouldBe Some(Msg.TypeChar(' '))
         typing(Key.Backspace) shouldBe Some(Msg.Backspace)
         typing(Key.Enter) shouldBe Some(Msg.SubmitChatMessage("hey"))
@@ -335,7 +422,14 @@ class WarTUISpec extends AsyncFlatSpec with AsyncIOSpec with Matchers:
       IO(view(env, Loading(msgs = chatMessages))).asserting { v =>
         v should (include("WAR BANNER").and(include("Loading...")).and(include("Messages")).and(include("hello")).and(include("Bob joined")))
         v should (include("[tab] switch between game and chat").and(include("You can press [@] to reconnect.")))
+        v should (include("You can press [a] to toggle autoplay.").and(include("Autoplay : OFF")))
       }
+    }
+  }
+
+  it should "display the autoplay status" in {
+    withTUI() { env =>
+      IO(view(env, RenderState(init, tack = 0, auto = true))).asserting(_ should include("Autoplay : ON"))
     }
   }
 
